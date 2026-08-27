@@ -38,10 +38,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 .card.on{border-color:var(--accent);background:#16292d}
 .card .top{display:flex;align-items:center;gap:7px;margin-bottom:5px}
 .card .nm{font-weight:600;font-size:14px}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--faint);flex:none}
-.dot.idle{background:var(--good)} .dot.working{background:var(--warn);animation:pulse 1.1s infinite}
-.dot.starting{background:var(--accent)} .dot.blocked,.dot.error{background:var(--bad)}
-@keyframes pulse{50%{opacity:.3}}
 .card .meta{font:11px var(--mono);color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card .gauge{height:3px;background:#0d1114;border-radius:2px;margin:7px 0 5px;overflow:hidden}
 .card .gauge i{display:block;height:100%;background:var(--accent);width:0}

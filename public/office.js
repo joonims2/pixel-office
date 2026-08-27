@@ -42,7 +42,6 @@ const BOSS_W = 108        // 대표님실 크기(논리 px)
 const BOSS_H = 100
 
 const PADP = 10           // 캔버스 바깥 여백(px)
-const GAPP = 16           // 캔버스 바깥 여백 계산용
 const ROOM_GAP = 24       // 방 사이 간격(px) — 창 크기와 무관하게 고정
 const SMOOTH = 14         // 손님 위치 따라가는 빠르기 (클수록 즉각적)
 
