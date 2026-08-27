@@ -1,7 +1,7 @@
 // ~/.claude/projects 의 기존 세션을 인덱싱한다.
 // 폴더명은 경로를 인코딩한 것이라 한글이 대시로 뭉개져 역변환이 안 된다.
 // 대신 JSONL 앞부분의 cwd 필드에서 원본 경로를 얻는다.
-import { openSync, readSync, closeSync, statSync, globSync, readFileSync, existsSync } from 'node:fs'
+import { openSync, readSync, closeSync, statSync, fstatSync, globSync, readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
 
@@ -34,7 +34,7 @@ export function indexSessions({ limit = 400 } = {}) {
     if (hit && hit.mtimeMs === st.mtimeMs) {
       head = hit.head
     } else {
-      head = readHead(p, st.size)
+      head = readHead(p)
       cache.set(p, { mtimeMs: st.mtimeMs, head })
     }
     const sessionId = basename(p, '.jsonl')
@@ -101,11 +101,14 @@ function appTitles() {
   return m
 }
 
-// size 를 받는다 — 예전엔 여기서 statSync 를 또 불렀는데 호출부가 이미 같은 st 를 들고 있었다
-function readHead(path, size) {
+function readHead(path) {
   let fd
   try {
     fd = openSync(path, 'r')
+    // 크기는 반드시 fd 를 연 뒤에 다시 잰다. 호출부의 st.size 를 그대로 쓰면
+    // glob·stat 을 400개 돌고 나서야 여기 닿는 동안 파일이 커지거나(대부분) 줄어들 수 있고,
+    // 줄어든 경우 from = size - TAIL_BYTES 가 EOF 를 넘어가 꼬리를 통째로 놓친다.
+    const size = fstatSync(fd).size
     let cwd = null, firstPrompt = null
     let aiTitle = null, agentName = null, lastPrompt = null
     // 꼬리 256KB 가 파일 전체를 덮는 크기면 앞부분을 통째로 다시 읽어 같은 줄을 두 번 JSON.parse 했다.

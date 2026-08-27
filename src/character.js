@@ -97,7 +97,14 @@ export class Character extends EventEmitter {
     this.usageShare = 0
 
     // 큐에 쌓여 있던 것을 바로 흘려보낸다 (init 대기 없음)
-    this.#flush()
+    // 빈 손으로 깨웠으면 여기서 idle 이다.
+    // 여기서 두 번 틀렸다. 처음엔 #flush 가 무조건 working 으로 올려 result 가 올 일이
+    // 없는 채로 굳었고, 'init 오면 idle' 로 고쳤더니 starting 에서 굳었다 —
+    // claude 는 stdin 에 사용자 턴이 들어가기 전에는 system/init 을 아예 안 내보낸다
+    // (실측: 20초 동안 hook_started 만 오고 init 은 안 온다).
+    // 세 번째로, 쓴 게 있는지를 queue.length 로 보면 안 된다 — #flush 가 방금 비웠으니
+    // 항상 0 이라 갓 보낸 턴까지 idle 로 덮었다. flush 가 직접 알려줘야 한다.
+    if (!this.#flush()) this.#setState('idle')
   }
 
   /** 사용자 턴 전달. 자고 있으면 깨운다. */
@@ -157,6 +164,7 @@ export class Character extends EventEmitter {
       wrote = true
     }
     if (wrote) this.#setState('working')
+    return wrote
   }
 
   #onStdout(chunk) {
@@ -228,8 +236,7 @@ export class Character extends EventEmitter {
       this.#startTail()
       if (ev.model) this.model = ev.model
       if (ev.slashCommands?.length) this.slashCommands = ev.slashCommands
-      // 빈 손 wake 는 여기서 내려온다. starting 일 때만 —
-      // 그 사이 들어온 blocked/error 나 flush 가 올린 working 을 덮으면 안 된다
+      // starting 이 남아 있으면 여기서 내린다. working·blocked·error 는 안 덮는다
       if (this.state === 'starting') this.#setState('idle')
     } else if (ev.kind === 'result') {
       this.lastResult = ev

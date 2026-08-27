@@ -183,15 +183,15 @@ export class Office {
       if (!k) return
       e.preventDefault()
       this.me.keys.add(k)
-      // 키를 누르고 있으면 브라우저가 keydown 을 계속 재발행한다. 예전엔 그 반복마다
-      // 한 스텝씩 더 밀어서, 걷는 속도가 OS 키반복 설정에 따라 달라졌다.
-      // 자동반복은 #stepMe 의 연속 이동에만 맡긴다.
-      // keys.add 보다 뒤에 둬야 한다 — 키를 누른 채 포커스를 잃으면 blur 의 keys.clear()
-      // 뒤로 repeat 이벤트만 도착하는데, 먼저 빠져나가면 이동이 아예 멈춘다.
-      if (e.repeat) return
       this.me.moving = false                            // 수동 조작이 자동 이동을 끊는다
       this.me.onArrive = null
       this.me.goal = null
+      // 키를 누르고 있으면 브라우저가 keydown 을 계속 재발행한다. 예전엔 그 반복마다
+      // 한 스텝씩 더 밀어서, 걷는 속도가 OS 키반복 설정에 따라 달라졌다.
+      // 자동반복은 #stepMe 의 연속 이동에만 맡긴다.
+      // 빠져나가는 자리는 여기다 — 더 위에 두면 방향키를 누른 채 캐릭터를 클릭했을 때
+      // 자동 이동(walkTo)이 반복 이벤트로 끊기지 않아 두 이동이 겹친다.
+      if (e.repeat) return
       // 짧게 톡 눌러도 한 걸음 가도록 즉시 한 스텝
       this.#moveBy({ l: [-1, 0], r: [1, 0], u: [0, -1], d: [0, 1] }[k], 3)
     })

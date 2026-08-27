@@ -184,3 +184,34 @@ test('외부 접속을 끄면 이미 붙어 있던 원격 기기가 끊긴다', 
   assert.equal(c.ws.readyState, 1, '내 컴퓨터 창은 안 끊겨야 한다')
   await c.close(); await S.stop()
 })
+
+test('쫓아낸 원격이 닫기 프레임을 무시해도 명령이 안 먹는다', { skip: noLan }, async () => {
+  // ws.close() 는 닫기 프레임을 보낼 뿐이다. 상대가 응답 안 하면 소켓은 살아 있고,
+  // 예전엔 그 소켓이 올린 seats·say·remove 가 전부 그대로 실행됐다
+  const S = await new TestServer().start()
+  const c = await S.connect()
+  c.send({ type: 'access', lanEnabled: true })
+  await c.until(m => m.type === 'access' && m.lanEnabled === true)
+  const token = (await S.json('/api/access')).token
+
+  const r = remoteSocket(lanIp(), S.port, token)
+  await r.open
+  // 닫기 프레임에 응답하지 않도록 ws 의 자동 응답을 막는다
+  r.ws.close = () => {}
+  r.ws._receiver?.removeAllListeners('conclude')
+
+  const before = (await S.json('/api/access')).lanEnabled
+  assert.equal(before, true)
+
+  c.send({ type: 'regenToken' })
+  await c.until(m => m.type === 'access' && m.token !== token, 4000)
+
+  // 쫓겨난 뒤에 보낸 명령
+  r.ws.send(JSON.stringify({ type: 'access', lanEnabled: false }))
+  await new Promise(res => setTimeout(res, 700))
+  assert.equal((await S.json('/api/access')).lanEnabled, true,
+    '쫓겨난 소켓이 보낸 명령이 먹으면 안 된다')
+
+  try { r.ws.terminate() } catch {}
+  await c.close(); await S.stop()
+})

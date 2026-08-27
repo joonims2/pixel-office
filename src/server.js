@@ -9,7 +9,8 @@ import { networkInterfaces } from 'node:os'
 import { Roster } from './roster.js'
 import * as config from './config.js'
 import { indexSessions, recentFolders } from './sessions.js'
-import { listDirs, isUsableDir } from './browse.js'
+import { listDirs, safeDir } from './browse.js'
+import { trimEvent } from './logcap.js'
 import { STATE_DIR } from './paths.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -108,23 +109,6 @@ function loadLogs() {
 // toolResult 는 4000 이면 안전하다 — app.js 의 fillTool 이 어차피 4000자만 그린다.
 // 반대로 text·sent·peerMessage 는 전문을 렌더하므로 넉넉히 잡아야
 // 라이브 화면과 새로고침 화면이 어긋나지 않는다.
-const EV_CAP = { toolResult: 4000, tool: 4000, text: 20000, sent: 20000, peerMessage: 20000, channelMessage: 20000, error: 4000 }
-const cut = (s, n) => (s.length > n ? s.slice(0, n) + '…(잘림)' : s)
-
-/** 메모리·디스크·replay 에 같은 값이 나가도록, 담기 전에 한 번만 자른다 */
-function trimEvent(ev) {
-  const n = EV_CAP[ev.kind]
-  if (!n) return ev
-  let out = ev
-  if (typeof ev.text === 'string' && ev.text.length > n) out = { ...out, text: cut(ev.text, n), truncated: true }
-  // Write·MultiEdit 은 결과보다 입력이 크다. input 도 같이 잘라야 한다
-  if (ev.kind === 'tool' && ev.input) {
-    const j = JSON.stringify(ev.input)
-    if (j.length > n) out = { ...out, input: { _잘림: cut(j, n) }, truncated: true }
-  }
-  return out
-}
-
 function remember(ev) {
   if (!ev.who) return
   if (!KEEP.has(ev.kind)) return
@@ -285,6 +269,10 @@ wss.on('connection', (ws, req) => {
   pushGuests()
 
   ws.on('message', raw => {
+    // 쫓아낸 소켓은 여기서 걸러야 한다. ws.close() 는 닫기 프레임을 보낼 뿐이고
+    // 상대가 응답하지 않으면 소켓은 한동안 살아서 계속 메시지를 올린다 —
+    // 실제로 축출 17초 뒤에 온 명령까지 그대로 실행됐다.
+    if (!clients.has(ws)) return
     let m
     try { m = JSON.parse(raw) } catch { return }
     const fail = e => ws.send(JSON.stringify({ type: 'error', message: String(e?.message ?? e) }))
@@ -351,10 +339,19 @@ wss.on('connection', (ws, req) => {
             .catch(fail)
           break
         }
-        case 'addExisting': roster.addExisting(m); break
+        // 두 경로 모두 safeDir 이 돌려준 값을 쓴다. 검사만 하고 원본을 넘기면
+        // `~/x/링크/../밖` 이 검사를 통과한 뒤 실제로는 홈 밖에서 claude 가 뜬다.
+        // addExisting 은 예전엔 검사조차 없어서 cwd 를 아무 값으로나 보낼 수 있었다.
+        case 'addExisting': {
+          const cwd = safeDir(m.cwd)
+          if (!cwd) throw new Error(`쓸 수 없는 폴더입니다: ${m.cwd}`)
+          roster.addExisting({ ...m, cwd })
+          break
+        }
         case 'addNew': {
-          if (!isUsableDir(m.cwd)) throw new Error(`쓸 수 없는 폴더입니다: ${m.cwd}`)
-          roster.addNew(m)
+          const cwd = safeDir(m.cwd)
+          if (!cwd) throw new Error(`쓸 수 없는 폴더입니다: ${m.cwd}`)
+          roster.addNew({ ...m, cwd })
           break
         }
         default: throw new Error(`알 수 없는 요청: ${m.type}`)

@@ -69,3 +69,37 @@ describe('세션 수명주기 (실제 프로세스)', { skip: RUN ? false : 'PO_
     assert.match(text.text, /완료/)
   })
 })
+
+// 메시지 없이 깨우는 경로. 턴을 안 쓰므로 사용량이 거의 안 든다.
+// 여기가 두 번 연달아 틀렸다 — 처음엔 working 으로 굳었고, 'init 오면 idle' 로
+// 고쳤더니 starting 에서 굳었다. claude 는 사용자 턴이 들어가기 전엔 init 을 안 준다.
+describe('빈 손으로 깨우기 (실제 프로세스)', { skip: RUN ? false : 'PO_E2E=1 일 때만 돕니다' }, () => {
+  let S, cwd, c
+  before(async () => {
+    S = await new TestServer().start()
+    cwd = tempWorkdir('.tmp-e2e-wake-')
+    c = await S.connect()
+  })
+  after(async () => {
+    try { c?.send({ type: 'sleep', who: '빈손' }); await new Promise(r => setTimeout(r, 2500)) } catch {}
+    await c?.close(); await S?.stop()
+    if (cwd) rmSync(cwd, { recursive: true, force: true })
+  })
+
+  test('깨우면 idle 이 되고 working·starting 으로 굳지 않는다', async () => {
+    c.send({ type: 'addNew', name: '빈손', cwd, model: 'claude-sonnet-5', effort: 'low' })
+    await c.until(m => m.type === 'roster' && m.roster.some(x => x.name === '빈손'))
+
+    const mark = c.mark()
+    c.send({ type: 'wake', who: '빈손' })
+    const 상태 = m => m.type === 'roster' && m.roster.find(x => x.name === '빈손')?.state
+
+    await c.until(m => 상태(m) === 'idle', 20000, mark)
+
+    // 잠깐 두고 봐도 idle 을 지켜야 한다 (뒤늦게 working 으로 튀면 안 된다)
+    await new Promise(r => setTimeout(r, 3000))
+    const r = await S.json('/api/roster')
+    const me = r.find(x => x.name === '빈손')
+    assert.equal(me.state, 'idle', `깨어 있고 할 일이 없으면 idle 이어야 한다 (지금: ${me.state})`)
+  })
+})

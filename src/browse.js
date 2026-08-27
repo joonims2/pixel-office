@@ -10,8 +10,17 @@ const HOME = real(homedir()) || homedir()
 // resolve() 는 문자열만 정규화하고 링크를 안 따라가는데 readdirSync/statSync 는 따라간다.
 // 그 틈 때문에 홈 안에 `ln -s /etc ~/x` 하나만 있으면 홈 밖이 그대로 열렸다.
 // 경계 검사는 전부 realpath 로 한다.
+// 두 가지를 동시에 지켜야 한다. 하나만 지키면 그대로 뚫린다.
+//  (1) resolve() 를 먼저 부르면 안 된다 — '..' 를 링크 해석 전에 문자열로 접어버려서
+//      뒤에 뭘 부르든 이미 정보가 없다.
+//  (2) .native 여야 한다 — JS 쪽 realpathSync 도 '..' 를 같은 방식으로 접는다.
+// 기준은 언제나 'spawn 의 cwd 가 실제로 어디를 여느냐' 이고, 그건 C 의 realpath 다.
+//   `홈/링크→/usr/bin/../lib` 에서
+//     realpathSync.native(p) → 홈/lib   (거짓)
+//     realpathSync.native(p)                 → 홈/lib   (거짓)
+//     realpathSync.native(p)          → /usr/lib (진짜. spawn 과 같다)
 function real(p) {
-  try { return realpathSync(resolve(p)) } catch { return null }
+  try { return realpathSync.native(p) } catch { return null }
 }
 
 function inHome(abs) {
@@ -63,13 +72,22 @@ export function listDirs(requested, { showHidden = false } = {}) {
   return { path, parent, home: HOME, entries }
 }
 
-export function isUsableDir(p) {
+/**
+ * 작업 폴더로 써도 되는지 보고, 되면 **실제로 열릴 경로**를 돌려준다.
+ * 검사한 경로와 spawn 에 넘기는 경로가 다르면 검사가 의미가 없다 —
+ * 예전엔 isUsableDir(m.cwd) 로 확인해 놓고 원본 m.cwd 를 그대로 넘겨서,
+ * 링크를 낀 경로가 검사만 통과하고 실제로는 홈 밖에서 열렸다.
+ */
+export function safeDir(p) {
   try {
-    const abs = confine(p)
-    // resolve(p) 와 비교하면 홈 안에 머무는 정상 링크(~/code/foo -> ~/dev/foo)까지
-    // 거부돼서 server.js 의 addNew 가 멀쩡한 폴더를 '쓸 수 없다' 고 막는다.
-    return abs === real(p) && statSync(abs).isDirectory()
+    const abs = real(p)
+    if (!abs || !inHome(abs)) return null
+    return statSync(abs).isDirectory() ? abs : null
   } catch {
-    return false
+    return null
   }
+}
+
+export function isUsableDir(p) {
+  return safeDir(p) !== null
 }

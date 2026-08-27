@@ -283,6 +283,29 @@ window.__uiProbe = async function () {
     await wait(120)
     dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowRight', bubbles: true }))
     ok('방향키로 캐릭터가 움직인다', O.me.x !== p0.x, `${p0.x} → ${O.me.x}`)
+    dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowRight', bubbles: true }))
+
+    // 키 자동반복. OS 키반복 설정에 따라 걷는 속도가 달라지면 안 된다 —
+    // 예전엔 반복 이벤트마다 3px 씩 더 밀었다
+    O.me.moving = false; O.me.tx = O.me.x; O.me.ty = O.me.y
+    await wait(120)
+    const 반복전 = O.me.x
+    dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true }))
+    const 한번 = O.me.x - 반복전
+    for (let i = 0; i < 20; i++) {
+      dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', repeat: true, bubbles: true }))
+    }
+    const 반복후 = O.me.x - 반복전
+    dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowRight', bubbles: true }))
+    ok('자동반복이 걸음을 덧붙이지 않는다', Math.abs(반복후 - 한번) < 0.5,
+       `첫 keydown ${한번}px, 반복 20번 뒤 ${반복후}px`)
+
+    // 자동 이동 중에 방향키를 누르면(반복이라도) 자동 이동이 끊겨야 한다
+    O.walkToPoint(O.me.x + 120, O.me.y)
+    await wait(60)
+    dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowLeft', repeat: true, bubbles: true }))
+    ok('반복 이벤트도 자동 이동을 끊는다', O.me.moving === false)
+    dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowLeft', bubbles: true }))
     O.goHome(); await wait(100)
     ok('goHome 이 대표님실 안으로 되돌린다', (() => {
       const b = O.layout.boxes.find(x => x.kind === 'boss')
