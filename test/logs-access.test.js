@@ -3,6 +3,8 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { rmSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { networkInterfaces } from 'node:os'
+import { WebSocket } from 'ws'
 import { TestServer, tempWorkdir } from './harness.js'
 
 let S
@@ -117,3 +119,68 @@ test('암호가 틀리면 / 는 안내 페이지를 준다', async () => {
   assert.ok(html.includes('픽셀 오피스'), '로컬에는 앱이 그대로 나와야 한다')
 })
 
+
+// ── 이미 붙어 있는 원격 기기 쫓아내기 ──────────────────────────
+// denyReason() 은 HTTP 요청과 연결 시점에만 돈다. 여기서 직접 끊지 않으면
+// 암호를 바꾸거나 공유를 꺼도 이미 열린 원격 소켓은 계속 명령을 보낼 수 있었다.
+// 127.0.0.1 로만 붙는 하네스로는 이 경로가 통째로 안 덮인다 — 진짜 LAN 주소로 붙는다.
+function lanIp() {
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) return a.address
+  }
+  return null
+}
+
+/** 원격인 척 붙는다. 닫히면 close 코드를 알려준다 */
+function remoteSocket(ip, port, token) {
+  const ws = new WebSocket(`ws://${ip}:${port}/ws?t=${token}`)
+  const closed = new Promise(res => ws.once('close', (code, why) => res({ code, why: String(why) })))
+  const open = new Promise((res, rej) => { ws.once('open', res); ws.once('error', rej) })
+  return { ws, open, closed }
+}
+
+const noLan = lanIp() ? false : '이 기계에 LAN 주소가 없어 원격 경로를 못 봅니다'
+
+test('암호를 다시 만들면 이미 붙어 있던 원격 기기가 끊긴다', { skip: noLan }, async () => {
+  const S = await new TestServer().start()
+  const c = await S.connect()
+  c.send({ type: 'access', lanEnabled: true })
+  await c.until(m => m.type === 'access' && m.lanEnabled === true)
+  const token = (await S.json('/api/access')).token
+
+  const r = remoteSocket(lanIp(), S.port, token)
+  await r.open
+
+  const mark = c.mark()
+  c.send({ type: 'regenToken' })
+  const gone = await Promise.race([
+    r.closed,
+    new Promise(res => setTimeout(() => res({ code: 0, why: '안 끊김' }), 4000)),
+  ])
+  assert.equal(gone.code, 4401, `원격 소켓이 4401 로 끊겨야 한다 (받은 값: ${gone.code} ${gone.why})`)
+
+  // 내 컴퓨터 창은 살아 있어야 한다 — 새 암호를 받아야 하니까
+  const a = await c.until(m => m.type === 'access' && m.token !== token, 4000, mark)
+  assert.notEqual(a.token, token)
+  await c.close(); await S.stop()
+})
+
+test('외부 접속을 끄면 이미 붙어 있던 원격 기기가 끊긴다', { skip: noLan }, async () => {
+  const S = await new TestServer().start()
+  const c = await S.connect()
+  c.send({ type: 'access', lanEnabled: true })
+  await c.until(m => m.type === 'access' && m.lanEnabled === true)
+  const token = (await S.json('/api/access')).token
+
+  const r = remoteSocket(lanIp(), S.port, token)
+  await r.open
+
+  c.send({ type: 'access', lanEnabled: false })
+  const gone = await Promise.race([
+    r.closed,
+    new Promise(res => setTimeout(() => res({ code: 0, why: '안 끊김' }), 4000)),
+  ])
+  assert.equal(gone.code, 4403, `원격 소켓이 4403 으로 끊겨야 한다 (받은 값: ${gone.code} ${gone.why})`)
+  assert.equal(c.ws.readyState, 1, '내 컴퓨터 창은 안 끊겨야 한다')
+  await c.close(); await S.stop()
+})

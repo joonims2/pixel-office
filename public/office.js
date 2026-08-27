@@ -183,6 +183,12 @@ export class Office {
       if (!k) return
       e.preventDefault()
       this.me.keys.add(k)
+      // 키를 누르고 있으면 브라우저가 keydown 을 계속 재발행한다. 예전엔 그 반복마다
+      // 한 스텝씩 더 밀어서, 걷는 속도가 OS 키반복 설정에 따라 달라졌다.
+      // 자동반복은 #stepMe 의 연속 이동에만 맡긴다.
+      // keys.add 보다 뒤에 둬야 한다 — 키를 누른 채 포커스를 잃으면 blur 의 keys.clear()
+      // 뒤로 repeat 이벤트만 도착하는데, 먼저 빠져나가면 이동이 아예 멈춘다.
+      if (e.repeat) return
       this.me.moving = false                            // 수동 조작이 자동 이동을 끊는다
       this.me.onArrive = null
       this.me.goal = null
@@ -199,9 +205,9 @@ export class Office {
   /** 찍은 자리로 걸어간다 (터치 조작의 기본 이동) */
   walkToPoint(x, y) {
     const m = this.me
-    const maxX = (this.layout?.world.w ?? 999) - 18, maxY = (this.layout?.world.h ?? 999) - 32
-    m.tx = Math.max(2, Math.min(maxX, x - 8))
-    m.ty = Math.max(2, Math.min(maxY, y - 12))
+    const p = this.#clampToWorld(x - 8, y - 12)
+    m.tx = p.x
+    m.ty = p.y
     m.goal = null
     m.onArrive = null
     m.keys.clear()
@@ -357,9 +363,8 @@ export class Office {
     if (!this.homeSet) { this.goHome(); this.homeSet = true; return }
     // 배치가 바뀌면 화면 밖으로 밀려나지 않게 붙잡아 둔다
     const m = this.me
-    const maxX = lay.world.w - 18, maxY = lay.world.h - 32
-    m.x = Math.max(2, Math.min(maxX, m.x)); m.y = Math.max(2, Math.min(maxY, m.y))
-    m.tx = Math.max(2, Math.min(maxX, m.tx)); m.ty = Math.max(2, Math.min(maxY, m.ty))
+    const now = this.#clampToWorld(m.x, m.y); m.x = now.x; m.y = now.y
+    const to = this.#clampToWorld(m.tx, m.ty); m.tx = to.x; m.ty = to.y
   }
 
   /** 내 캐릭터를 대표님실 자리로 되돌린다 */
@@ -390,13 +395,11 @@ export class Office {
 
   #draw(dt = 1 / FPS) {
     const g = this.ctx, s = this.scale
+    // 바닥은 미리 구워 둔 걸 통째로 붙인다. 항등 변환에서 찍어야 디바이스 픽셀 1:1 이라
+    // 리샘플링이 없다 (g.scale 안에서 붙이려면 크기를 s 로 나눠야 하고 흐려진다).
+    g.drawImage(this.#floor(s), 0, 0)
     g.save(); g.scale(s, s)
     g.imageSmoothingEnabled = false
-
-    // 바닥
-    const t = this.theme
-    const wT = this.cv.width / s / T, hT = this.cv.height / s / T
-    for (let y = 0; y < hT; y++) for (let x = 0; x < wT; x++) drawFloorTile(g, t, x, y, T)
 
     this.seats = []
     this.buttons = []
@@ -414,6 +417,32 @@ export class Office {
     this.#drawMe(g)
     for (const b of this.bubbleQueue) this.#bubble(g, b.x, b.y, b.text, b.hue)
     g.restore()
+  }
+
+  /**
+   * 바닥은 테마·캔버스 크기·배율에만 달린 정적 그림인데 예전엔 매 프레임 타일을
+   * 한 칸씩 다시 깔았다. 900x700 창이면 1000칸이 넘고 무늬마다 fillRect 가 최대 7 개라
+   * 120Hz 화면에서는 초당 백만 번 가까이 칠하고 있었다.
+   * 그림을 결정하는 값 전부를 키로 삼아, 셋 중 하나라도 바뀔 때만 다시 굽는다.
+   */
+  #floor(s) {
+    const w = this.cv.width, h = this.cv.height
+    const key = `${this.themeId}|${w}x${h}|${s}`
+    if (this.floorKey === key) return this.floorCv
+    const cv = this.floorCv ?? (this.floorCv = document.createElement('canvas'))
+    // 크기가 같으면 재대입하지 않는다 — 대입 자체가 컨텍스트를 리셋하고 버퍼를 새로 잡는다
+    if (cv.width !== w) cv.width = w
+    if (cv.height !== h) cv.height = h
+    const g = cv.getContext('2d')
+    g.setTransform(1, 0, 0, 1, 0, 0)
+    g.clearRect(0, 0, w, h)
+    g.scale(s, s)
+    g.imageSmoothingEnabled = false
+    const t = this.theme
+    const wT = w / s / T, hT = h / s / T
+    for (let y = 0; y < hT; y++) for (let x = 0; x < wT; x++) drawFloorTile(g, t, x, y, T)
+    this.floorKey = key
+    return cv
   }
 
   /** 다른 기기에서 접속한 사람. 내 캐릭터와 같은 방식으로 그리고 이름을 붙인다 */
@@ -506,7 +535,20 @@ export class Office {
     this.#checkNear()
   }
 
-  /** 플레이어를 한 스텝 움직인다. 캔버스 밖으로는 못 나간다. */
+  /**
+   * 좌표를 월드 안으로 붙잡아 둔다.
+   * 캐릭터 좌표는 cam 이동 뒤에 그려지는 월드 좌표인데, 예전엔 #moveBy 만
+   * 캔버스(레터박스 포함) 크기로 잘랐다. 그래서 창이 넓으면 키보드로 월드 오른쪽
+   * 밖까지 걸어 나가고(그 좌표가 그대로 presence 로 방송된다), 반대로 왼쪽 여백엔
+   * 못 가고, 창 크기가 바뀌면 #fit 이 되돌려 캐릭터가 순간이동했다.
+   */
+  #clampToWorld(x, y) {
+    const w = this.layout?.world
+    const maxX = (w?.w ?? 999) - 18, maxY = (w?.h ?? 999) - 32
+    return { x: Math.max(2, Math.min(maxX, x)), y: Math.max(2, Math.min(maxY, y)) }
+  }
+
+  /** 플레이어를 한 스텝 움직인다. 월드 밖으로는 못 나간다. */
   #moveBy(vec, speed) {
     if (!vec) return
     const [dx, dy] = vec
@@ -516,10 +558,8 @@ export class Office {
     m.x += (dx / n) * speed
     m.y += (dy / n) * speed
     if (dx) m.dir = dx > 0 ? 1 : -1
-    const maxX = this.cv.width / this.scale - 18
-    const maxY = this.cv.height / this.scale - 32
-    m.x = Math.max(2, Math.min(maxX, m.x))
-    m.y = Math.max(2, Math.min(maxY, m.y))
+    const p = this.#clampToWorld(m.x, m.y)
+    m.x = p.x; m.y = p.y
     m.tx = m.x; m.ty = m.y
     m.lastStepAt = this.frame
     this.#checkNear()
@@ -831,6 +871,11 @@ export class Office {
   #wrap(g, text, maxW, maxLines) {
     const lines = []
     let line = ''
+    // 예전엔 '줄이 꽉 찼는지'로 잘림을 판정해서, 딱 5줄에 들어맞는 말에도 마지막 글자를
+    // 깎아 버렸다. 남은 글자 수 비교(text.length > lines.join('').length)도 줄바꿈에서
+    // 삼킨 공백을 사라진 글자로 세는 바람에 다 보이는 문장에 … 를 붙였다.
+    // 그래서 실제로 버린 게 있는 경로에서만 truncated 를 세운다.
+    let truncated = false
     for (const ch of text.replace(/\s+/g, ' ')) {
       const next = line + ch
       if (g.measureText(next).width <= maxW) { line = next; continue }
@@ -839,14 +884,16 @@ export class Office {
       const sp = line.lastIndexOf(' ')
       if (sp > maxW / 16) { lines.push(line.slice(0, sp)); line = line.slice(sp + 1) + ch }
       else { lines.push(line); line = ch }
-      if (lines.length >= maxLines) break
+      if (lines.length >= maxLines) { truncated = true; break }
     }
     if (lines.length < maxLines && line) lines.push(line)
-    if (lines.length >= maxLines) {
-      // 넘치면 마지막 줄 끝을 … 로
+    else if (line) truncated = true               // 줄이 꽉 차 꼬리를 못 담았다
+    if (lines.length > maxLines) truncated = true // 공백 분기로 넘친 줄은 아래 slice 가 버린다
+    if (truncated) {
+      // 진짜로 잘렸을 때만 마지막 줄 끝을 … 로
       let last = lines[maxLines - 1]
       while (last.length > 1 && g.measureText(last + '…').width > maxW) last = last.slice(0, -1)
-      lines[maxLines - 1] = last + (text.length > lines.join('').length ? '…' : '')
+      lines[maxLines - 1] = last + '…'
     }
     return lines.slice(0, maxLines)
   }

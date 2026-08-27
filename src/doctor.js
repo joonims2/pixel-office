@@ -1,7 +1,7 @@
 // 클로드가 업데이트되면 우리가 붙잡고 있던 것이 바뀔 수 있다.
 // 무엇이 깨졌는지 한눈에 보여준다.   실행:  npm run doctor
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, globSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, globSync, statSync, openSync, readSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { buildArgs } from './claude-args.js'
@@ -27,15 +27,28 @@ if (ver.error) {
 // ── 2. 우리가 쓰는 플래그 ──────────────────────────────
 // --help 에 없어도 동작하는 숨은 플래그가 있으므로, 실제로 넘겨서 확인한다
 console.log('\n명령줄 플래그 (하나라도 빠지면 캐릭터가 안 뜹니다)')
-const FLAGS = [
-  ['--output-format', 'stream-json'], ['--input-format', 'stream-json'],
-  ['--verbose'], ['--include-partial-messages'], ['--replay-user-messages'],
-  ['--permission-mode', 'auto'], ['--permission-prompt-tool', 'stdio'],
-  ['--setting-sources=user,project,local'], ['--thinking-display', 'omitted'],
-  ['--autocompact', 'auto'], ['--name', '점검'], ['--model', 'claude-sonnet-5'],
-  ['--effort', 'low'], ['--resume', '00000000-0000-0000-0000-000000000000'],
-  ['--plugin-dir', '/tmp'], ['--allowedTools', 'x'],
-]
+// 목록을 손으로 베껴 적었더니 buildArgs 가 --mcp-config 를 넣기 시작한 걸 놓쳤다.
+// 베끼지 말고 buildArgs 가 실제로 만든 인자에서 뽑는다.
+const PROBE = buildArgs({
+  name: '점검', model: 'claude-sonnet-5', effort: 'low',
+  sessionId: '00000000-0000-0000-0000-000000000000',
+  gate: { file: 'x' },
+})
+const FLAGS = []
+const seenFlag = new Set()
+for (let i = 0; i < PROBE.length; i++) {
+  const tok = PROBE[i]
+  if (!tok.startsWith('--')) continue
+  const nameOnly = tok.split('=')[0]
+  if (seenFlag.has(nameOnly)) continue   // --plugin-dir 는 플러그인 개수만큼 반복된다
+  seenFlag.add(nameOnly)
+  // 값 없는 플래그(--verbose)와 = 로 붙인 것(--setting-sources=...)은 토큰 하나로 둔다
+  const next = PROBE[i + 1]
+  const pair = tok.includes('=') || next === undefined || next.startsWith('--') ? [tok] : [tok, next]
+  // 존재만 확인하면 되므로 진짜 office MCP 는 띄우지 않는다 (핸드셰이크 기다리다 늘어진다)
+  if (nameOnly === '--mcp-config') pair[1] = JSON.stringify({ mcpServers: {} })
+  FLAGS.push(pair)
+}
 if (!ver.error) {
   for (const f of FLAGS) {
     const r = spawnSync('claude', ['--output-format', 'stream-json', '--input-format', 'stream-json', ...f],
@@ -53,20 +66,54 @@ if (!ver.error) {
 // ── 3. 대화 파일 ───────────────────────────────────────
 console.log('\n대화 파일 (~/.claude/projects)')
 const PROJ = join(homedir(), '.claude', 'projects')
+// 앞뒤 몇백 줄 보자고 통째로 읽었더니 최근 8개 합이 148MB 였다 (단일 62MB).
+// sessions.js 와 같은 이유로 앞뒤 일부만 읽는다. 판정에 쓰는 필드는 전부 앞이나 뒤에 있다.
+const HEAD_BYTES = 256 * 1024
+const TAIL_BYTES = 1024 * 1024   // ai-title·agent-name 은 뒤에 덧붙으므로 꼬리를 넉넉히 본다
+
+/** 파일의 [from, from+len) 구간을 줄 단위로 파싱한다. 잘린 양끝 줄은 버린다 */
+function* chunkLines(fd, from, len, size) {
+  if (len <= 0) return
+  const buf = Buffer.alloc(len)
+  const n = readSync(fd, buf, 0, len, from)
+  const lines = buf.subarray(0, n).toString('utf8').split('\n')
+  if (from > 0) lines.shift()          // 가운데부터 읽었으면 첫 줄이 잘려 있다
+  if (from + n < size) lines.pop()     // 끝까지 안 읽었으면 마지막 줄이 잘려 있다
+  for (const line of lines) {
+    if (!line.trim()) continue
+    try { yield JSON.parse(line) } catch { /* 잘린 줄은 넘긴다 */ }
+  }
+}
+
 if (!existsSync(PROJ)) {
   nope('폴더가 없습니다', PROJ)
 } else {
   const files = globSync(join(PROJ, '*', '*.jsonl'))
-    .map(p => ({ p, m: statSync(p).mtimeMs })).sort((a, b) => b.m - a.m).slice(0, 8)
+    .map(p => { try { return { p, m: statSync(p).mtimeMs } } catch { return null } })
+    .filter(Boolean)
+    .sort((a, b) => b.m - a.m).slice(0, 8)
   if (!files.length) soft('세션 파일이 하나도 없습니다 (아직 안 써본 상태면 정상)')
   else {
     const seen = new Set()
     for (const { p } of files) {
-      const lines = readFileSync(p, 'utf8').split('\n')
-      // 앞뒤를 같이 본다 — ai-title·agent-name 은 뒤쪽에 덧붙는다
-      for (const line of [...lines.slice(0, 200), ...lines.slice(-200)]) {
-        if (!line.trim()) continue
-        try { const o = JSON.parse(line); if (o.type) seen.add(o.type); if (o.cwd) seen.add('cwd') } catch {}
+      // 점검 도중 파일이 사라지거나 권한이 없어도 요약까지는 찍어야 한다
+      let fd
+      try {
+        fd = openSync(p, 'r')
+        const size = statSync(p).size
+        const from = Math.max(0, size - TAIL_BYTES)
+        // 앞뒤를 같이 본다 — ai-title·agent-name 은 뒤쪽에 덧붙는다
+        const chunks = from === 0
+          ? [chunkLines(fd, 0, size, size)]
+          : [chunkLines(fd, 0, HEAD_BYTES, size), chunkLines(fd, from, size - from, size)]
+        for (const chunk of chunks) {
+          for (const o of chunk) {
+            if (o.type) seen.add(o.type)
+            if (o.cwd) seen.add('cwd')
+          }
+        }
+      } catch {} finally {
+        if (fd !== undefined) try { closeSync(fd) } catch {}
       }
     }
     seen.has('cwd') ? ok('cwd — 실제 작업 폴더를 읽을 수 있음')

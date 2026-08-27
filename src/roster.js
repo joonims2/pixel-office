@@ -128,7 +128,6 @@ export class Roster extends EventEmitter {
     this.chars.clear()
     for (const [k, v] of entries) this.chars.set(k === name ? next : k, v)
     this.#persist()
-    this.emit('renamed', { from: name, to: next })
     this.emit('roster', this.list())
     if (wasAwake) c.wake()
     return true

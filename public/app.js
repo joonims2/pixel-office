@@ -13,6 +13,8 @@ const withToken = path => TOKEN ? path + (path.includes('?') ? '&' : '?') + 't='
 
 const $ = s => document.querySelector(s)
 const el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n }
+// 홈 경로를 ~ 로 줄인다. 같은 정규식을 다섯 군데 복붙해둔 탓에 /home 대응 같은 건 손댈 엄두가 안 났다
+const shortPath = p => String(p ?? '').replace(/^\/(Users|home)\/[^/]+/, '~')
 
 const state = {
   roster: [], active: null,
@@ -92,6 +94,14 @@ function connect() {
     if (e.code === 4401) {
       $('#conn').textContent = '✕ 토큰 오류'; $('#conn').style.color = 'var(--bad)'
       return   // 재연결해도 소용없다
+    }
+    // 4403 도 4401 처럼 그냥 넘겨서, 공유를 끄면 '끊김' 만 뜬 채 1.5초마다 영원히 재시도했다.
+    // 스위치를 다시 켜면 저절로 붙는 상태라 재연결은 살려두고, 사유만 정확히 알린다
+    if (e.code === 4403) {
+      $('#conn').textContent = '✕ 외부 접속이 꺼졌습니다 — 다시 켜지면 이어집니다'
+      $('#conn').style.color = 'var(--bad)'
+      setTimeout(connect, 5000)
+      return
     }
     $('#conn').textContent = '○ 끊김 — 재연결 중'; $('#conn').style.color = 'var(--bad)'
     setTimeout(connect, 1500)
@@ -275,13 +285,10 @@ function replayOne(who, ev) {
     case 'gateBlocked':        L.push({ type: 'sys', text: `게이트 차단: ${ev.reason}` }); break
     case 'gateGaveUp':         L.push({ type: 'err', text: `게이트 포기: ${ev.reason}` }); break
     case 'charNote':           L.push({ type: 'sys', text: `📌 ${ev.text}` }); break
-    case 'usageCapped':
-      pushLog(who, { type: 'err',
-        text: `구독 한도 상한 도달 (${ev.usedPct}% / ${ev.capPct}%) — 캐릭터를 재웠습니다. 상한을 올리거나 다시 깨우세요.` })
-      office.bubble(who, '한도 상한 — 잠듦')
-      break
     case 'compacted':          L.push({ type: 'sys', text: '컨텍스트가 자동 압축됐습니다' }); break
-    case 'usageCapped':        L.push({ type: 'err', text: `구독 한도 상한 도달 (${ev.usedPct}% / ${ev.capPct}%)` }); break
+    // onEvent 쪽을 그대로 복붙해 pushLog·office.bubble 을 쓰다가, 재연결할 때마다 며칠 전 한도 초과가
+    // 말풍선으로 다시 떴다. 리플레이는 다른 case 처럼 L.push 만 하고 렌더는 나중에 한 번
+    case 'usageCapped':        L.push({ type: 'err', text: `구독 한도 상한 도달 (${ev.usedPct}% / ${ev.capPct}%) — 캐릭터를 재웠습니다. 상한을 올리거나 다시 깨우세요.` }); break
   }
 }
 
@@ -484,7 +491,8 @@ input.addEventListener('keydown', e => {
       items[n]?.classList.add('on'); items[n]?.scrollIntoView({ block: 'nearest' })
       return
     }
-    if (e.key === 'Tab' || (e.key === 'Enter' && i >= 0)) { e.preventDefault(); pickSlash(items[i]?.textContent); return }
+    // stopPropagation 이 없어서, pickSlash 가 메뉴를 감춘 직후 window 의 Tab 분기가 기록창까지 접었다
+    if (e.key === 'Tab' || (e.key === 'Enter' && i >= 0)) { e.preventDefault(); e.stopPropagation(); pickSlash(items[i]?.textContent); return }
     if (e.key === 'Escape') { menu.hidden = true; return }
   }
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -785,7 +793,6 @@ function loadLook() {
 }
 
 function renderLookChips() {
-  const t = THEMES[currentTheme()] ?? THEMES[DEFAULT_THEME]
   const hair = $('#hairChips'); hair.innerHTML = ''
   for (const h of HAIR) {
     const b = el('button', lookDraft.hair === h.id ? 'on' : '', h.name)
@@ -1105,7 +1112,7 @@ function drawSessions() {
     if (s.agentName) t.append(el('span', 'addr', s.agentName))   // 다른 세션이 부르는 주소
     if (!s.named && s.preview) t.title = s.preview
     r.append(t)
-    r.append(el('span', 'p', (s.cwd ?? '경로 불명').replace(/^\/Users\/[^/]+/, '~')))
+    r.append(el('span', 'p', shortPath(s.cwd ?? '경로 불명')))
     r.append(el('span', 'd', ago(s.mtime)))     // 제목이 겹칠 때 구분이 된다
     r.append(el('span', 's' + (s.isLive ? ' live' : ''), s.isLive ? '● 열림' : `${s.sizeKB}KB`))
     r.title = `${s.title}\n${s.cwd ?? ''}\n${s.sessionId}\n${new Date(s.mtime).toLocaleString()}`
@@ -1127,7 +1134,7 @@ async function loadRecent() {
   const box = $('#recent'); box.innerHTML = ''
   const list = await (await fetch(withToken('/api/recent'))).json()
   for (const f of list.slice(0, 10)) {
-    const b = el('button', null, f.path.replace(/^\/Users\/[^/]+/, '~'))
+    const b = el('button', null, shortPath(f.path))
     b.title = `${f.path}  (세션 ${f.sessionCount}개)`
     b.onclick = () => { pickDir(f.path); browse(f.path) }
     box.append(b)
@@ -1137,9 +1144,9 @@ async function loadRecent() {
 async function browse(path) {
   const url = withToken('/api/browse' + (path ? `?path=${encodeURIComponent(path)}` : ''))
   const d = await (await fetch(url)).json()
-  $('#curPath').textContent = d.path.replace(/^\/Users\/[^/]+/, '~')
+  // #curPath 는 '작업 폴더' 라 브라우징 중인 경로가 아니라 고른 폴더를 보여줘야 한다
   if (!state.modal.pickedDir) pickDir(d.path)
-  else $('#curPath').textContent = state.modal.pickedDir.replace(/^\/Users\/[^/]+/, '~')
+  else $('#curPath').textContent = shortPath(state.modal.pickedDir)
   const rows = $('#dirRows'); rows.innerHTML = ''
   if (d.parent) {
     const up = el('div', 'row'); up.append(el('span', 't', '‹ 상위 폴더'))
@@ -1153,7 +1160,7 @@ async function browse(path) {
     rows.append(r)
   }
 }
-function pickDir(p) { state.modal.pickedDir = p; $('#curPath').textContent = p.replace(/^\/Users\/[^/]+/, '~'); validate() }
+function pickDir(p) { state.modal.pickedDir = p; $('#curPath').textContent = shortPath(p); validate() }
 
 $('#charName').addEventListener('input', validate)
 function validate() {

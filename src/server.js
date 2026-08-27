@@ -76,6 +76,9 @@ setInterval(() => { if (reapGuests()) pushGuests() }, 10_000)
 const LOG_CAP = 600
 const LOG_DIR = join(STATE_DIR, 'logs')
 const logs = new Map()   // who -> events[]
+// who -> 그 파일에 쌓여 있는 줄 수. LOG_DIR 과 같이 위에 둔다 —
+// loadLogs() 가 여기에 값을 넣으므로 아래에 두면 TDZ 로 조용히 깨진다
+const appended = new Map()
 let warnedLogWrite = false
 
 const logFile = who => join(LOG_DIR, encodeURIComponent(who) + '.jsonl')
@@ -94,19 +97,53 @@ function loadLogs() {
       const lines = readFileSync(join(LOG_DIR, f), 'utf8').split('\n').filter(Boolean)
       const evs = lines.slice(-LOG_CAP).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean)
       if (evs.length) logs.set(who, evs)
+      appended.set(who, lines.length)
     } catch {}
   }
+}
+
+// 이벤트 하나의 크기 상한. 예전엔 LOG_CAP 으로 건수만 막아서, 큰 파일을 Read 한
+// toolResult 하나가 수백 KB씩 그대로 들어왔다 — 캐릭터마다 600건이 메모리에 남고
+// 디스크에 쌓이고, 접속·새로고침마다 replay 로 전부 다시 직렬화돼 나갔다.
+// toolResult 는 4000 이면 안전하다 — app.js 의 fillTool 이 어차피 4000자만 그린다.
+// 반대로 text·sent·peerMessage 는 전문을 렌더하므로 넉넉히 잡아야
+// 라이브 화면과 새로고침 화면이 어긋나지 않는다.
+const EV_CAP = { toolResult: 4000, tool: 4000, text: 20000, sent: 20000, peerMessage: 20000, channelMessage: 20000, error: 4000 }
+const cut = (s, n) => (s.length > n ? s.slice(0, n) + '…(잘림)' : s)
+
+/** 메모리·디스크·replay 에 같은 값이 나가도록, 담기 전에 한 번만 자른다 */
+function trimEvent(ev) {
+  const n = EV_CAP[ev.kind]
+  if (!n) return ev
+  let out = ev
+  if (typeof ev.text === 'string' && ev.text.length > n) out = { ...out, text: cut(ev.text, n), truncated: true }
+  // Write·MultiEdit 은 결과보다 입력이 크다. input 도 같이 잘라야 한다
+  if (ev.kind === 'tool' && ev.input) {
+    const j = JSON.stringify(ev.input)
+    if (j.length > n) out = { ...out, input: { _잘림: cut(j, n) }, truncated: true }
+  }
+  return out
 }
 
 function remember(ev) {
   if (!ev.who) return
   if (!KEEP.has(ev.kind)) return
+  const kept = trimEvent(ev)
   const arr = logs.get(ev.who) ?? []
-  arr.push(ev)
+  arr.push(kept)
   if (arr.length > LOG_CAP) arr.splice(0, arr.length - LOG_CAP)
   logs.set(ev.who, arr)
   try {
-    appendFileSync(logFile(ev.who), JSON.stringify(ev) + '\n')
+    // 파일은 append 라 링버퍼와 달리 끝없이 자란다. 2×LOG_CAP 을 넘으면
+    // 메모리에 남은 것만으로 다시 써서(renameLogs 와 같은 방식) 압축한다
+    const n = (appended.get(ev.who) ?? 0) + 1
+    if (n > LOG_CAP * 2) {
+      writeFileSync(logFile(ev.who), arr.map(e => JSON.stringify(e)).join('\n') + '\n')
+      appended.set(ev.who, arr.length)
+    } else {
+      appendFileSync(logFile(ev.who), JSON.stringify(kept) + '\n')
+      appended.set(ev.who, n)
+    }
   } catch (e) {
     if (!warnedLogWrite) { warnedLogWrite = true; console.warn('기록을 디스크에 못 남겼습니다:', e.message) }
   }
@@ -116,7 +153,8 @@ function remember(ev) {
 function renameLogs(from, to) {
   const evs = (logs.get(from) ?? []).map(ev => ({ ...ev, who: to }))
   logs.delete(from)
-  if (evs.length) logs.set(to, evs)
+  appended.delete(from)
+  if (evs.length) { logs.set(to, evs); appended.set(to, evs.length) }
   try { rmSync(logFile(from), { force: true }) } catch {}
   try {
     if (evs.length) writeFileSync(logFile(to), evs.map(e => JSON.stringify(e)).join('\n') + '\n')
@@ -125,6 +163,7 @@ function renameLogs(from, to) {
 
 function forgetLogs(who) {
   logs.delete(who)
+  appended.delete(who)
   try { rmSync(logFile(who), { force: true }) } catch {}
 }
 const KEEP = new Set(['text', 'tool', 'toolResult', 'peerMessage', 'channelMessage', 'sent', 'error', 'permissionRequest', 'permissionResolved', 'gateBlocked', 'gateGaveUp', 'charNote', 'retry', 'compacted', 'usageCapped'])
@@ -208,6 +247,21 @@ function broadcast(msg) {
   for (const ws of clients) { if (ws.readyState === 1) ws.send(s) }
 }
 
+/**
+ * 이 컴퓨터가 아닌 곳에서 붙은 소켓을 전부 끊는다.
+ * denyReason() 은 HTTP 요청과 연결 시점에만 돌아서, 여기서 직접 끊지 않으면
+ * 암호를 바꾸거나 외부 접속을 꺼도 이미 열린 원격 소켓은 그대로 살아
+ * say·wake·remove 를 계속 보낼 수 있다.
+ */
+function evictRemote(code, why) {
+  for (const ws of [...clients]) {
+    if (isLoopback(ws.remoteAddr)) continue
+    clients.delete(ws); guests.delete(ws)
+    try { ws.close(code, why) } catch {}
+  }
+  pushGuests()
+}
+
 roster.on('event', ev => { remember(ev); broadcast({ type: 'event', ...ev }) })
 roster.on('roster', list => broadcast({ type: 'roster', roster: list }))
 roster.on('usage', u => broadcast({ type: 'usage', usage: u }))
@@ -216,6 +270,7 @@ wss.on('connection', (ws, req) => {
   const u = new URL(req.url ?? '/ws', 'http://x')
   const deny = denyReason(req.socket.remoteAddress, tokenOf(req, u))
   if (deny) { ws.close(deny === 'closed' ? 4403 : 4401, deny); return }
+  ws.remoteAddr = req.socket.remoteAddress   // evictRemote 가 원격만 골라내려면 필요하다
   clients.add(ws)
   const c = config.get()
   ws.send(JSON.stringify({ type: 'access', lanEnabled: c.lanEnabled, token: c.token, addresses: lanAddresses(), port: PORT }))
@@ -267,19 +322,28 @@ wss.on('connection', (ws, req) => {
         }
         case 'access': {
           const c = config.set({ lanEnabled: Boolean(m.lanEnabled) })
+          // 끄는 것만으로는 이미 붙어 있는 원격 소켓이 안 끊긴다
+          if (!c.lanEnabled) evictRemote(4403, 'lan disabled')
           broadcast({ type: 'access', lanEnabled: c.lanEnabled, token: c.token, addresses: lanAddresses(), port: PORT })
           break
         }
         case 'regenToken': {
-          // 값이 바뀌므로 예전 쿠키를 들고 있던 기기는 자동으로 막힌다
+          // 재발급 → 원격 종료 → 전송 순서를 지켜야 한다.
+          // 예전 주석은 예전 쿠키를 든 기기가 알아서 막힌다고 했지만, 이미 열린 소켓은
+          // 다시 검사되지 않아 살아 있었고 바로 다음 broadcast 가 쫓아내려던 그 기기에
+          // 새 암호까지 배달했다. 순서가 뒤집히면 종료 직전에 새 암호가 가서 의미가 없다.
           config.regenerateToken()
+          evictRemote(4401, 'token rotated')
           const c = config.get()
           broadcast({ type: 'access', lanEnabled: c.lanEnabled, token: c.token, addresses: lanAddresses(), port: PORT })
           break
         }
         case 'wake':       roster.wake(m.who); break
         case 'sleep':      roster.sleep(m.who); break
-        case 'remove':     roster.remove(m.who); forgetLogs(m.who); break
+        // remove 는 SIGINT 뒤 최대 8초까지 턴이 끝나기를 기다린다. 예전엔 그 전에
+        // forgetLogs 를 불러서, 기다리는 동안 올라온 error·toolResult 가 방금 지운
+        // 파일을 다시 만들고 다음 부팅 때 없는 캐릭터의 로그로 되살아났다.
+        case 'remove':     roster.remove(m.who).then(ok => { if (ok) forgetLogs(m.who) }).catch(fail); break
         case 'rename': {
           const from = m.who, to = String(m.name ?? '').trim()
           roster.rename(from, to)
@@ -298,6 +362,10 @@ wss.on('connection', (ws, req) => {
     } catch (e) { fail(e) }
   })
 
+  // 'error' 리스너가 없으면 ws 가 올리는 프레임·프로토콜 오류를 Node 가 그대로 throw 해
+  // uncaughtException 으로 오피스와 그 밑의 claude 프로세스들이 통째로 죽는다.
+  // 'error' 뒤에는 'close' 가 반드시 이어지므로 pushGuests() 는 아래에 맡긴다.
+  ws.on('error', () => { clients.delete(ws); guests.delete(ws) })
   ws.on('close', () => { clients.delete(ws); guests.delete(ws); pushGuests() })
 })
 
@@ -341,6 +409,15 @@ function lanAddresses() {
   }
   return out
 }
+
+// 이 둘은 반드시 같이 있어야 한다. wss 쪽만 달면 ws 가 http 서버에 걸어둔 자체
+// 포워더 때문에 EADDRINUSE 가 로그만 찍히고 삼켜져서, listen 도 못 한 채 살아 있는
+// 좀비가 된다.
+wss.on('error', e => console.error('WebSocket 서버 오류:', e.message))
+server.on('error', e => {
+  if (e.code === 'EADDRINUSE') { console.error(`포트 ${PORT} 가 이미 쓰이는 중입니다`); process.exit(1) }
+  throw e
+})
 
 server.listen(PORT, '0.0.0.0', () => {
   const c = config.get()

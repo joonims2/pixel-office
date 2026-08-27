@@ -20,7 +20,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 .bar{display:flex;align-items:center;gap:14px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
 .bar h1{margin:0;font-size:15px;font-weight:600;letter-spacing:-.01em}
-.conn{font:11px var(--mono);color:var(--faint);margin-left:auto}
+.conn{font:11px var(--mono);color:var(--faint)}
 .btn{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer;transition:.12s}
 .btn:hover{border-color:var(--accent)}
 .btn:disabled{opacity:.4;cursor:not-allowed;border-color:var(--line)}
@@ -31,17 +31,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 .layout.folded .chat{display:none}
 .office{display:grid;place-items:center;overflow:hidden;min-width:0;min-height:0;background:#0b0f11;border-right:1px solid var(--line);padding:0}
 .office canvas{image-rendering:pixelated;display:block}
-.empty{color:var(--faint);font-size:13px;text-align:center;margin-top:40px;line-height:1.8}
-
-.card{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:11px 12px;cursor:pointer;transition:.12s}
-.card:hover{border-color:var(--faint)}
-.card.on{border-color:var(--accent);background:#16292d}
-.card .top{display:flex;align-items:center;gap:7px;margin-bottom:5px}
-.card .nm{font-weight:600;font-size:14px}
-.card .meta{font:11px var(--mono);color:var(--faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.card .gauge{height:3px;background:#0d1114;border-radius:2px;margin:7px 0 5px;overflow:hidden}
-.card .gauge i{display:block;height:100%;background:var(--accent);width:0}
-.card .foot{display:flex;justify-content:space-between;font:10px var(--mono);color:var(--faint)}
 
 .chat{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .chat-head{padding:9px 14px;border-bottom:1px solid var(--line);font:11px var(--mono);color:var(--dim);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -67,7 +56,9 @@ button,input,select,textarea{font:inherit;color:inherit}
 .tool .body{border-top:1px solid var(--line);padding:9px 11px;color:var(--dim);white-space:pre-wrap;word-break:break-all;max-height:280px;overflow:auto}
 .tool .body b{color:var(--faint);font-weight:400}
 
-.composer{border-top:1px solid var(--line);padding:10px 16px;display:flex;gap:9px;align-items:flex-end;position:relative;background:var(--panel);height:56px}
+/* 높이를 56px 로 고정했더니, 여러 줄을 쳐서 textarea 가 커질 때 입력줄이
+   제자리에 있고 글상자만 사무실 화면 위로 넘쳐 올라갔다. 내용에 맡긴다. */
+.composer{border-top:1px solid var(--line);padding:10px 16px;display:flex;gap:9px;align-items:flex-end;position:relative;background:var(--panel)}
 .composer textarea{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:9px 12px;resize:none;max-height:180px;outline:none}
 .composer textarea:focus{border-color:var(--accent)}
 .slash{position:absolute;bottom:100%;left:16px;right:16px;max-height:230px;overflow-y:auto;background:var(--panel2);border:1px solid var(--accent);border-radius:7px;margin-bottom:6px;z-index:5}
@@ -127,14 +118,15 @@ button,input,select,textarea{font:inherit;color:inherit}
 /* 접속 허용 패널 */
 .switch{display:flex;align-items:center;gap:9px;cursor:pointer;padding:6px 0}
 .switch input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
-.warn{background:var(--signal-soft);border-left:3px solid var(--signal);padding:9px 12px;
+/* --signal / --signal-soft 라는 없는 변수를 쓰던 자리다. 미정의 var() 는 조용히
+   초기값으로 떨어져서, 셸 접근 경고가 배경도 강조선도 없는 맨 문단으로 나왔다.
+   아래 .bar .btn.on 도 같은 이유로 죽어 있었다. */
+.warn{background:#e0a95c1f;border-left:3px solid var(--warn);padding:9px 12px;
   border-radius:0 6px 6px 0;font-size:12.5px;margin:8px 0 0;line-height:1.6}
 .btn.tiny{padding:2px 8px;font-size:11px}
 #tokenView{font:14px var(--mono);color:var(--accent);letter-spacing:.08em;
   background:var(--panel2);padding:3px 9px;border-radius:4px}
-#lanUrls{font:11px var(--mono);color:var(--dim);word-break:break-all;display:flex;flex-direction:column;gap:3px}
-.composer .target{font:11px var(--mono);color:var(--accent);white-space:nowrap;padding-bottom:9px;min-width:44px}
-.bar .btn.on{background:var(--signal-soft);border-color:var(--signal);color:var(--signal)}
+.bar .btn.on{background:#e0a95c1f;border-color:var(--warn);color:var(--warn)}
 
 /* 테마·외모 고르기 */
 .themegrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
@@ -147,15 +139,14 @@ button,input,select,textarea{font:inherit;color:inherit}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chips button{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:5px 10px;
   font-size:12px;color:var(--dim);cursor:pointer}
-.chips button.on{border-color:var(--accent);color:var(--ink);background:var(--accent-soft)}
+/* 없는 --accent-soft 를 쓰다 배경이 통째로 날아가, 고른 칩이 오히려 더 어둡게 파여 보였다 */
+.chips button.on{border-color:var(--accent);color:var(--ink);background:var(--accent-dim)}
 .chips button.sw{width:26px;height:26px;padding:0;border-radius:6px}
 .permrow select{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:5px 9px;outline:none}
 
 .usage{font:11px var(--mono);color:var(--faint);margin-left:auto;white-space:nowrap}
-.conn{margin-left:0 !important}
 
 /* 이동/대화 모드 표시 — 입력줄 위에 한 줄 */
-.composer { position: relative }
 .mode {
   position: absolute; left: 12px; top: -17px;
   font: 11px/1.4 ui-monospace, monospace;
@@ -188,11 +179,15 @@ button,input,select,textarea{font:inherit;color:inherit}
 /* 세션 이름이 바뀐다는 안내 — 오류는 아니고 알아둘 것 */
 .note { font-size: 12px; color: var(--accent); margin-left: 10px }
 
-/* 여러 캐릭터에게 한 번에 보내기 */
+/* 여러 캐릭터에게 한 번에 보내기.
+   글꼴·여백이 .composer .target 과 여기로 쪼개져 있어서, 특정도에 밀린
+   font-size:12.5px 가 조용히 무시되고 있었다. 보이던 값(11px)으로 합친다.
+   font 단축을 그대로 쓴다 — 갈라 쓰면 line-height 가 본문 1.6 을 상속해 버튼이 커진다. */
 .target{
   display:flex;align-items:center;gap:5px;flex:none;max-width:190px;
   cursor:pointer;background:var(--panel2);border:1px solid var(--line);
-  border-radius:7px;padding:6px 9px;font-size:12.5px;transition:.12s
+  border-radius:7px;padding:6px 9px 9px;transition:.12s;
+  font:11px var(--mono);color:var(--accent);white-space:nowrap;min-width:44px
 }
 .target:hover{border-color:var(--accent)}
 .target .to{color:var(--faint)}
@@ -213,7 +208,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 .targets .hint{padding:5px 9px;font-size:11px;color:var(--faint);line-height:1.5}
 
 /* 접속 주소 — 전체를 그대로 복사할 수 있게 */
-#lanUrls{display:flex;flex-direction:column;gap:6px;min-width:0}
+/* font·color 는 살아 있다 — 복사 버튼(font:inherit)과 주소 없을 때의 안내 글자가 여기에 기댄다 */
+#lanUrls{font:11px var(--mono);color:var(--dim);display:flex;flex-direction:column;gap:6px;min-width:0}
 .urlrow{display:flex;align-items:center;gap:7px;min-width:0}
 .urlrow code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;
   background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:4px 8px;
@@ -230,7 +226,7 @@ button,input,select,textarea{font:inherit;color:inherit}
   .conn{font-size:10px;white-space:nowrap;flex:none}
   .layout{grid-template-rows:1fr 46%}
   .composer{padding:8px 10px;gap:7px}
-  .composer .target{max-width:120px;font-size:12px;padding:5px 7px}
+  .target{max-width:120px;font-size:12px;padding:5px 7px}
   .composer textarea{font-size:16px}          /* 16px 미만이면 iOS 가 화면을 확대한다 */
   .mode{font-size:10px;left:10px;top:-15px;max-width:calc(100% - 20px)}
   .sheet{max-height:88vh}

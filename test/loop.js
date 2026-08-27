@@ -23,9 +23,10 @@ const STEPS = [
   },
   {
     name: '서버·프로토콜',
-    why: '명부, 이름 변경, 로그 보존, 접근 제어, 인자 조립',
+    why: '명부, 이름 변경, 로그 보존, 접근 제어, 폴더 경계, 인자 조립',
     cmd: ['node', ['--test', 'test/protocol.test.js', 'test/args.test.js',
-                  'test/server.test.js', 'test/logs-access.test.js']],
+                  'test/server.test.js', 'test/logs-access.test.js',
+                  'test/browse.test.js']],
   },
   {
     name: 'UI (헤드리스 크롬 4종 화면)',

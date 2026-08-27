@@ -34,7 +34,7 @@ export function indexSessions({ limit = 400 } = {}) {
     if (hit && hit.mtimeMs === st.mtimeMs) {
       head = hit.head
     } else {
-      head = readHead(p)
+      head = readHead(p, st.size)
       cache.set(p, { mtimeMs: st.mtimeMs, head })
     }
     const sessionId = basename(p, '.jsonl')
@@ -101,28 +101,36 @@ function appTitles() {
   return m
 }
 
-function readHead(path) {
+// size 를 받는다 — 예전엔 여기서 statSync 를 또 불렀는데 호출부가 이미 같은 st 를 들고 있었다
+function readHead(path, size) {
   let fd
   try {
     fd = openSync(path, 'r')
-    const size = statSync(path).size
+    let cwd = null, firstPrompt = null
+    let aiTitle = null, agentName = null, lastPrompt = null
+    // 꼬리 256KB 가 파일 전체를 덮는 크기면 앞부분을 통째로 다시 읽어 같은 줄을 두 번 JSON.parse 했다.
+    // 인덱싱 대상 대부분이 여기 해당해서, 작은 파일은 한 번만 훑는다
+    const small = size <= TAIL_BYTES
 
     // 앞부분 — cwd 와 첫 프롬프트
-    let cwd = null, firstPrompt = null
-    for (const o of parseChunk(fd, 0, Math.min(HEAD_BYTES, size), size)) {
-      if (!cwd && o.cwd) cwd = o.cwd
-      if (!firstPrompt) firstPrompt = extractPrompt(o)
-      if (cwd && firstPrompt) break
+    if (!small) {
+      for (const o of parseChunk(fd, 0, HEAD_BYTES, size)) {
+        if (!cwd && o.cwd) cwd = o.cwd
+        if (!firstPrompt) firstPrompt = extractPrompt(o)
+        if (cwd && firstPrompt) break
+      }
     }
 
     // 꼬리 — 세션명·주소·마지막 프롬프트는 뒤쪽에 덧붙는다. 나중 값이 최신이다
-    let aiTitle = null, agentName = null, lastPrompt = null
-    const from = Math.max(0, size - TAIL_BYTES)
-    for (const o of parseChunk(fd, from, Math.min(TAIL_BYTES, size), size)) {
+    // 큰 파일은 from 을 HEAD_BYTES 까지 밀면 안 된다 — 96KB 경계에 걸친 줄을 양쪽 청크가 다 버려 레코드가 통째로 사라진다
+    const from = small ? 0 : size - TAIL_BYTES
+    for (const o of parseChunk(fd, from, size - from, size)) {
+      // cwd 는 else-if 사슬 밖에 둔다 — ai-title 같은 타입 객체가 cwd 를 들고 있어도 놓치지 않게
+      if (!cwd && o.cwd) cwd = o.cwd
+      if (small && !firstPrompt) firstPrompt = extractPrompt(o)
       if (o.type === 'ai-title' && o.aiTitle) aiTitle = clip(o.aiTitle)
       else if (o.type === 'agent-name' && o.agentName) agentName = String(o.agentName)
       else if (o.type === 'last-prompt' && typeof o.lastPrompt === 'string') lastPrompt = clip(o.lastPrompt)
-      else if (!cwd && o.cwd) cwd = o.cwd
     }
 
     return { cwd, firstPrompt, aiTitle, agentName, lastPrompt }

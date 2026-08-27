@@ -49,6 +49,9 @@ export class Character extends EventEmitter {
   wake() {
     if (this.proc) return
     this.#setState('starting')
+    // 깨우는 것도 활동이다 — 안 갱신하면 오래 자던 캐릭터를 깨우는 순간
+    // #reap 이 10분 넘은 lastActiveAt 을 보고 60초 안에 도로 재운다 (깨움 버튼이 먹통처럼 보였다)
+    this.lastActiveAt = Date.now()
 
     const args = buildArgs({
       name: this.name,
@@ -144,12 +147,16 @@ export class Character extends EventEmitter {
 
   #flush() {
     if (!this.proc?.stdin.writable) return
+    // 쓴 게 있을 때만 working — 빈 손으로 깨우면(깨움 버튼, rename 뒤 재기동)
+    // stdin 에 아무것도 안 썼는데 working 으로 굳어 result 가 올 일이 없었다
+    let wrote = false
     while (this.queue.length) {
       const text = this.queue.shift()
       this.proc.stdin.write(userTurn(text))
       this.emit('event', { kind: 'sent', text })
+      wrote = true
     }
-    this.#setState('working')
+    if (wrote) this.#setState('working')
   }
 
   #onStdout(chunk) {
@@ -221,6 +228,9 @@ export class Character extends EventEmitter {
       this.#startTail()
       if (ev.model) this.model = ev.model
       if (ev.slashCommands?.length) this.slashCommands = ev.slashCommands
+      // 빈 손 wake 는 여기서 내려온다. starting 일 때만 —
+      // 그 사이 들어온 blocked/error 나 flush 가 올린 working 을 덮으면 안 된다
+      if (this.state === 'starting') this.#setState('idle')
     } else if (ev.kind === 'result') {
       this.lastResult = ev
       this.totalCostUSD = ev.totalCostUSD || this.totalCostUSD
