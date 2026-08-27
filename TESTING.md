@@ -2,26 +2,54 @@
 
 ## 돌리는 법
 
+한 번에 다 보고 싶으면 **루프**를 쓴다. 단계별로 돌려서 깨진 검사 이름만 모아 준다.
+
 ```bash
-npm test          # 빠른 것 전부 (50개, ~25초) — claude 프로세스를 안 띄운다
+npm run loop             # 환경 → 서버 → UI → 실제 세션. 전부.
+npm run loop -- --fast   # 느린 단계(UI·실제 세션) 빼고 (~35초)
+npm run loop -- --watch  # src/ public/ test/ 가 바뀔 때마다 다시
+```
+
+고칠 게 있으면 이렇게 나온다 — 검사 이름이 그대로 찍히니 어디를 볼지 바로 안다.
+
+```
+  ✘ UI (헤드리스 크롬 4종 화면)
+── UI (헤드리스 크롬 4종 화면)  반응형·좌석·테마·외모·말풍선·점프·이동·여러 명 전송
+     · 점프가 눈에 띄는 높이로 뜬다  (3px)
+```
+
+단계별로 따로 돌릴 수도 있다.
+
+```bash
+npm test          # 서버·프로토콜 (58개, ~25초) — claude 프로세스를 안 띄운다
+npm run test:ui   # UI 자가진단을 헤드리스 크롬으로 (57검사 × 4 화면, ~2분 40초)
 npm run test:e2e  # 실제 세션을 띄우는 통합 테스트 (4개, ~15초, 구독 사용량 씀)
-npm run test:all  # 둘 다
+npm run doctor    # 클로드 CLI 쪽이 그대로인지
 ```
 
-UI 는 브라우저에서 돈다.
+### UI 검사는 어떻게 도나
 
-```bash
-npm run start:dev            # PO_DEV=1 로 켜야 /ui-probe.js 가 열린다
-```
+`test/ui-probe.js` 하나를 두 가지로 쓴다.
 
-그다음 브라우저 콘솔에서:
+- `npm run test:ui` — `test/browser.js` 가 크롬을 `--headless=new` 로 띄우고
+  개발자도구 프로토콜(CDP)로 붙어서 프로브를 밀어 넣는다.
+  playwright 를 넣으면 100MB 짜리 브라우저가 딸려 오므로, 이미 있는 `ws` 하나로 직접 말한다.
+  크롬이 없으면 검사를 건너뛴다 (`CHROME_PATH` 로 지정 가능).
+- 눈으로 보면서 디버깅할 때는 브라우저 콘솔에서 직접:
 
-```js
-const src = await (await fetch('/ui-probe.js?v=' + Date.now())).text()
-new Function(src)()
-const r = await window.__uiProbe()
-console.log(r.pass, r.fail, r.results.filter(x => !x.ok))
-```
+  ```bash
+  npm run start:dev            # PO_DEV=1 로 켜야 /ui-probe.js 가 열린다
+  ```
+
+  ```js
+  const src = await (await fetch('/ui-probe.js?v=' + Date.now())).text()
+  new Function(src)()
+  const r = await window.__uiProbe()
+  console.log(r.pass, r.fail, r.results.filter(x => !x.ok))
+  ```
+
+검사는 1440x900 / 1280x720 / 900x600 / 390x844 네 화면에서 각각 돈다.
+반응형 문제는 한 화면에서만 안 보이는 경우가 많아서다.
 
 ## 클로드가 업데이트된 뒤
 
@@ -42,7 +70,8 @@ npm run doctor
 | `test/server.test.js` | 18 | WS 명령 전부, REST, 영속성, 폴더 경계 |
 | `test/logs-access.test.js` | 9 | 기록 디스크 저장·이관·삭제, 외부 접속 토글·토큰 |
 | `test/e2e.test.js` | 4 | 실제 프로세스 기동 → 세션 생성 → 대화 파일 → 재우기 → 재개 |
-| `test/ui-probe.js` | 33 | 반응형·테마·외모·좌석·방·클릭·키보드·모드 전환 |
+| `test/ui-probe.js` | 57 | 반응형·테마·외모·좌석·방·말풍선·점프·이동·손님 연동·여러 명 전송 |
+| `test/ui.test.js` | 4×57 | 위 프로브를 네 화면 크기에서 헤드리스로 |
 
 ## 격리
 
