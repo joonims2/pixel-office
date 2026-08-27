@@ -1,8 +1,9 @@
 // 런타임 설정 — 네트워크 개방 토글·토큰·직원실 좌석 수. UI 에서 바꾼다.
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { STATE_DIR } from './paths.js'
+import { writeJson } from './atomic.js'
 
 const FILE = join(STATE_DIR, 'config.json')
 
@@ -40,6 +41,5 @@ function newToken() {
 }
 
 function save(v) {
-  mkdirSync(dirname(FILE), { recursive: true })
-  writeFileSync(FILE, JSON.stringify(v, null, 2), 'utf8')
+  writeJson(FILE, v)
 }

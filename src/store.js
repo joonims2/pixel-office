@@ -1,7 +1,8 @@
 // 로스터 영속화. state/roster.json 하나만 쓴다.
-import { readFileSync, mkdirSync, existsSync, openSync, writeSync, fsyncSync, closeSync, renameSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { readFileSync, existsSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
 import { STATE_DIR } from './paths.js'
+import { writeJson } from './atomic.js'
 
 const FILE = join(STATE_DIR, 'roster.json')
 
@@ -27,18 +28,5 @@ export function load() {
 }
 
 export function save(state) {
-  mkdirSync(dirname(FILE), { recursive: true })
-  // 예전엔 원본을 곧바로 덮어썼다. #persist() 는 추가·제거·rename·게이트 변경은 물론
-  // 세션 ID 가 처음 생길 때도 불려 쓰기가 잦은데, 그 도중 프로세스가 죽으면 파일이 잘렸다.
-  // tmp 에 다 쓰고 fsync 로 디스크까지 닿게 한 뒤 같은 디렉터리 안에서 rename 해야
-  // 원본이 항상 '옛 내용 아니면 새 내용' 둘 중 하나로 남는다.
-  const tmp = `${FILE}.tmp`
-  const fd = openSync(tmp, 'w')
-  try {
-    writeSync(fd, JSON.stringify(state, null, 2), null, 'utf8')
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-  renameSync(tmp, FILE)
+  writeJson(FILE, state)
 }
