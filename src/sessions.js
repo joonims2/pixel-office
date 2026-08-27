@@ -1,0 +1,163 @@
+// ~/.claude/projects 의 기존 세션을 인덱싱한다.
+// 폴더명은 경로를 인코딩한 것이라 한글이 대시로 뭉개져 역변환이 안 된다.
+// 대신 JSONL 앞부분의 cwd 필드에서 원본 경로를 얻는다.
+import { openSync, readSync, closeSync, statSync, globSync, readFileSync, existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, basename } from 'node:path'
+
+const PROJECTS = join(homedir(), '.claude', 'projects')
+const LIVE_DIR = join(homedir(), '.claude', 'sessions')
+const APP_RECORDS = join(homedir(),
+  'Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json')
+
+const HEAD_BYTES = 96 * 1024   // 63MB 짜리 세션도 있으므로 앞부분만 읽는다
+// 세션명(ai-title)·주소(agent-name)·마지막 프롬프트는 대화가 진행되며 뒤에 덧붙는다.
+// 앞부분만 읽으면 못 찾으므로 꼬리도 같이 훑는다.
+const TAIL_BYTES = 256 * 1024
+const cache = new Map()        // path -> { mtimeMs, entry }
+
+/** @returns {{sessionId,cwd,title,mtime,sizeKB,isLive,liveName}[]} */
+export function indexSessions({ limit = 400 } = {}) {
+  const live = liveSessions()
+  const titles = appTitles()
+
+  const files = globSync(join(PROJECTS, '*', '*.jsonl'))
+    .map(p => { try { return { p, st: statSync(p) } } catch { return null } })
+    .filter(Boolean)
+    .sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+    .slice(0, limit)
+
+  const out = []
+  for (const { p, st } of files) {
+    const hit = cache.get(p)
+    let head
+    if (hit && hit.mtimeMs === st.mtimeMs) {
+      head = hit.head
+    } else {
+      head = readHead(p)
+      cache.set(p, { mtimeMs: st.mtimeMs, head })
+    }
+    const sessionId = basename(p, '.jsonl')
+    const l = live.get(sessionId)
+    // 세션명 우선순위: 앱 레코드 제목 → 자동 생성 제목 → 살아있는 이름 → 주소 → 첫 프롬프트
+    const name = titles.get(sessionId) ?? head.aiTitle ?? l?.name ?? head.agentName ?? null
+    out.push({
+      sessionId,
+      cwd: head.cwd,
+      title: name ?? head.firstPrompt ?? sessionId.slice(0, 8),
+      named: Boolean(name),                       // 진짜 이름인지, 프롬프트를 대신 쓴 건지
+      agentName: head.agentName ?? l?.name ?? null,
+      preview: head.lastPrompt ?? head.firstPrompt ?? null,
+      mtime: st.mtimeMs,
+      sizeKB: Math.round(st.size / 1024),
+      isLive: Boolean(l),
+      liveName: l?.name ?? null,
+    })
+  }
+  return out
+}
+
+/** 세션 인덱스의 cwd 를 집계한 최근 폴더 */
+export function recentFolders({ max = 15 } = {}) {
+  const agg = new Map()
+  for (const s of indexSessions({ limit: 400 })) {
+    if (!s.cwd) continue
+    const cur = agg.get(s.cwd) ?? { path: s.cwd, sessionCount: 0, lastUsed: 0 }
+    cur.sessionCount += 1
+    cur.lastUsed = Math.max(cur.lastUsed, s.mtime)
+    agg.set(s.cwd, cur)
+  }
+  return [...agg.values()]
+    .filter(f => existsSync(f.path))   // 지워진 폴더는 빼고
+    .sort((a, b) => b.lastUsed - a.lastUsed).slice(0, max)
+}
+
+/** 살아있는 세션 명부 (~/.claude/sessions/<pid>.json) */
+export function liveSessions() {
+  const m = new Map()
+  let files = []
+  try { files = globSync(join(LIVE_DIR, '*.json')) } catch { return m }
+  for (const f of files) {
+    try {
+      const o = JSON.parse(readFileSync(f, 'utf8'))
+      if (o.sessionId) m.set(o.sessionId, o)
+    } catch {}
+  }
+  return m
+}
+
+// ── 내부 ──────────────────────────────────────────────
+
+function appTitles() {
+  const m = new Map()
+  let files = []
+  try { files = globSync(APP_RECORDS) } catch { return m }
+  for (const f of files) {
+    try {
+      const o = JSON.parse(readFileSync(f, 'utf8'))
+      if (o.cliSessionId && o.title) m.set(o.cliSessionId, o.title)
+    } catch {}
+  }
+  return m
+}
+
+function readHead(path) {
+  let fd
+  try {
+    fd = openSync(path, 'r')
+    const size = statSync(path).size
+
+    // 앞부분 — cwd 와 첫 프롬프트
+    let cwd = null, firstPrompt = null
+    for (const o of parseChunk(fd, 0, Math.min(HEAD_BYTES, size), size)) {
+      if (!cwd && o.cwd) cwd = o.cwd
+      if (!firstPrompt) firstPrompt = extractPrompt(o)
+      if (cwd && firstPrompt) break
+    }
+
+    // 꼬리 — 세션명·주소·마지막 프롬프트는 뒤쪽에 덧붙는다. 나중 값이 최신이다
+    let aiTitle = null, agentName = null, lastPrompt = null
+    const from = Math.max(0, size - TAIL_BYTES)
+    for (const o of parseChunk(fd, from, Math.min(TAIL_BYTES, size), size)) {
+      if (o.type === 'ai-title' && o.aiTitle) aiTitle = clip(o.aiTitle)
+      else if (o.type === 'agent-name' && o.agentName) agentName = String(o.agentName)
+      else if (o.type === 'last-prompt' && typeof o.lastPrompt === 'string') lastPrompt = clip(o.lastPrompt)
+      else if (!cwd && o.cwd) cwd = o.cwd
+    }
+
+    return { cwd, firstPrompt, aiTitle, agentName, lastPrompt }
+  } catch {
+    return { cwd: null, firstPrompt: null, aiTitle: null, agentName: null, lastPrompt: null }
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
+  }
+}
+
+/** 파일의 [from, from+len) 구간을 줄 단위로 파싱한다. 잘린 양끝 줄은 버린다 */
+function* parseChunk(fd, from, len, size) {
+  if (len <= 0) return
+  const buf = Buffer.alloc(len)
+  const n = readSync(fd, buf, 0, len, from)
+  const lines = buf.subarray(0, n).toString('utf8').split('\n')
+  if (from > 0) lines.shift()          // 가운데부터 읽었으면 첫 줄이 잘려 있다
+  if (from + n < size) lines.pop()     // 끝까지 안 읽었으면 마지막 줄이 잘려 있다
+  for (const line of lines) {
+    if (!line.trim()) continue
+    try { yield JSON.parse(line) } catch { /* 잘린 줄은 넘긴다 */ }
+  }
+}
+
+function extractPrompt(o) {
+  if (o.type === 'last-prompt' && typeof o.lastPrompt === 'string') return clip(o.lastPrompt)
+  if (o.type !== 'user') return null
+  const c = o.message?.content
+  if (typeof c === 'string') return clip(c)
+  if (Array.isArray(c)) {
+    for (const b of c) {
+      if (b?.type === 'text' && typeof b.text === 'string' && b.text.trim()) return clip(b.text)
+    }
+  }
+  return null
+}
+
+const clip = s => s.replace(/\s+/g, ' ').trim().slice(0, 60) || null

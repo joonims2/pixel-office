@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>픽셀 오피스</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<header class="bar">
+  <h1>픽셀 오피스</h1>
+  <span class="usage" id="usageBar"></span>
+  <span class="conn" id="conn">연결 중…</span>
+  <span class="conncount" id="guests" hidden></span>
+  <button class="btn" id="themeBtn" title="오피스 모양 바꾸기">🎨 모양</button>
+  <button class="btn" id="accessBtn" title="다른 기기 접속 허용">🔒 나만</button>
+  <button class="btn" id="toggleChat" title="대화 기록창 접기/펼치기">기록 ▸</button>
+  <button class="btn primary" id="addBtn">+ 캐릭터 추가</button>
+</header>
+
+<main class="layout">
+  <div class="office" id="officeBox">
+    <canvas id="office"></canvas>
+  </div>
+
+  <section class="chat">
+    <div class="chat-head" id="chatHead"><span class="muted">캐릭터를 선택하세요</span></div>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+
+<div class="composer">
+  <div class="slash" id="slash" hidden></div>
+  <span class="mode" id="mode"></span>
+  <div class="targets" id="targetPicker" hidden></div>
+  <button class="target" id="target" title="눌러서 여러 캐릭터를 한 번에 고를 수 있습니다">—</button>
+  <textarea id="input" rows="1" placeholder="메시지 또는 /명령…" disabled></textarea>
+  <button class="btn primary" id="send" disabled>전송</button>
+</div>
+
+<div class="modal" id="themeModal" hidden>
+  <div class="sheet">
+    <div class="sheet-head">
+      <div class="tabs">
+        <button class="tab on" data-ttab="office">오피스 모양</button>
+        <button class="tab" data-ttab="char">캐릭터 외모</button>
+      </div>
+      <button class="x" id="closeTheme">✕</button>
+    </div>
+    <div class="pane pad" id="tpane-office">
+      <div class="themegrid" id="themeGrid"></div>
+    </div>
+    <div class="pane pad" id="tpane-char" hidden>
+      <div class="permrow"><span class="k">캐릭터</span><select id="lookWho"></select></div>
+      <div class="field" id="meNameField" hidden><label>내 이름 (다른 접속자에게 보입니다)</label>
+        <input id="meName" placeholder="예: 원" maxlength="12"></div>
+      <div class="field"><label>머리 모양</label><div class="chips" id="hairChips"></div></div>
+      <div class="field"><label>피부색</label><div class="chips" id="skinChips"></div></div>
+      <div class="field"><label>머리색</label><div class="chips" id="hairColorChips"></div></div>
+      <div class="field"><label>옷 색</label><div class="chips" id="hueChips"></div></div>
+      <div class="field"><label>미리보기</label>
+        <canvas id="lookPreview" width="48" height="52"
+          style="width:144px;height:156px;image-rendering:pixelated;background:var(--panel2);border:1px solid var(--line);border-radius:6px"></canvas></div>
+    </div>
+    <div class="sheet-foot"><button class="btn primary" id="doneTheme">닫기</button></div>
+  </div>
+</div>
+
+<div class="modal" id="askModal" hidden>
+  <div class="sheet narrow">
+    <div class="sheet-head"><strong class="ptitle" id="askTitle">입력</strong></div>
+    <div class="pane pad">
+      <p class="muted" id="askDesc" style="font-size:12.5px;margin:0 0 10px;white-space:pre-line"></p>
+      <input id="askInput" style="width:100%;background:var(--panel2);border:1px solid var(--line);
+        border-radius:6px;padding:9px 12px;outline:none;font:13px var(--mono)">
+    </div>
+    <div class="sheet-foot">
+      <button class="btn" id="askCancel">취소</button>
+      <button class="btn primary" id="askOk">확인</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="accessModal" hidden>
+  <div class="sheet narrow">
+    <div class="sheet-head"><strong class="ptitle">다른 기기에서 접속</strong>
+      <button class="x" id="closeAccess">✕</button></div>
+    <div class="pane pad">
+      <label class="switch">
+        <input type="checkbox" id="lanToggle">
+        <span>같은 와이파이의 다른 기기 접속을 허용</span>
+      </label>
+      <p class="warn" id="lanWarn" hidden>
+        켜면 이 주소를 아는 사람은 <b>이 컴퓨터의 셸과 파일에 접근할 수 있습니다.</b>
+        집·개인 네트워크에서만 쓰세요.
+      </p>
+      <div id="lanInfo" hidden>
+        <div class="permrow"><span class="k">암호</span><code id="tokenView"></code>
+          <button class="btn tiny" id="regenToken">새로 발급</button></div>
+        <div class="permrow"><span class="k">주소</span><span id="lanUrls"></span></div>
+        <p class="muted" style="font-size:12px;margin:8px 0 0">
+          <b>주소 전체를</b> 폰이나 다른 컴퓨터 브라우저에 넣으세요.
+          IP 만 치면 <b>?t=암호</b> 가 빠져서 빈 화면만 뜹니다.
+        </p>
+      </div>
+    </div>
+    <div class="sheet-foot"><button class="btn primary" id="doneAccess">닫기</button></div>
+  </div>
+</div>
+
+<div class="modal" id="permModal" hidden>
+  <div class="sheet narrow">
+    <div class="sheet-head"><strong class="ptitle" id="permTitle">권한 요청</strong></div>
+    <div class="pane pad">
+      <div class="permrow"><span class="k">캐릭터</span><span id="permWho"></span></div>
+      <div class="permrow"><span class="k">도구</span><span id="permTool"></span></div>
+      <div class="permrow" id="permDescRow"><span class="k">설명</span><span id="permDesc"></span></div>
+      <div class="permrow" id="permPathRow"><span class="k">경로</span><code id="permPath"></code></div>
+      <pre class="perminput" id="permInput"></pre>
+    </div>
+    <div class="sheet-foot">
+      <span class="err" id="permErr"></span>
+      <button class="btn" id="permDeny">거부</button>
+      <button class="btn primary" id="permAllow">허용</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="modal" hidden>
+  <div class="sheet">
+    <div class="sheet-head">
+      <div class="tabs">
+        <button class="tab on" data-tab="existing">기존 세션에서</button>
+        <button class="tab" data-tab="new">새로 만들기</button>
+      </div>
+      <button class="x" id="closeModal">✕</button>
+    </div>
+
+    <div class="pane" id="pane-existing">
+      <input class="search" id="sessionSearch" placeholder="세션명 · 주소 · 폴더 · 세션 ID 로 검색…">
+      <div class="rows" id="sessionRows"><p class="muted pad">불러오는 중…</p></div>
+    </div>
+
+    <div class="pane" id="pane-new" hidden>
+      <div class="field">
+        <label>작업 폴더</label>
+        <div class="pathbar"><code id="curPath">—</code></div>
+        <div class="recent" id="recent"></div>
+        <div class="rows short" id="dirRows"></div>
+      </div>
+    </div>
+
+    <div class="sheet-foot">
+      <div class="field inline">
+        <label>캐릭터 이름</label>
+        <input id="charName" placeholder="예: 감독">
+      </div>
+      <div class="field inline">
+        <label>모델</label>
+        <select id="charModel">
+          <option value="">기본</option>
+          <option value="claude-opus-5">Opus 5</option>
+          <option value="claude-sonnet-5">Sonnet 5</option>
+          <option value="claude-haiku-4-5-20251001">Haiku 4.5</option>
+        </select>
+      </div>
+      <div class="field inline">
+        <label>권한</label>
+        <select id="charPerm">
+          <option value="auto">auto (분류기)</option>
+          <option value="default">default (매번 확인)</option>
+          <option value="acceptEdits">acceptEdits</option>
+          <option value="plan">plan (읽기전용)</option>
+        </select>
+      </div>
+      <div class="field inline">
+        <label>Effort</label>
+        <select id="charEffort">
+          <option value="">기본</option>
+          <option value="low">low</option><option value="medium">medium</option>
+          <option value="high">high</option><option value="max">max</option>
+        </select>
+      </div>
+      <span class="err" id="modalErr"></span>
+      <span class="note" id="modalNote"></span>
+      <button class="btn primary" id="confirmAdd" disabled>배치</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

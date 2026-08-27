@@ -1,0 +1,941 @@
+// 픽셀 오피스 캔버스 렌더러.
+// 사무실은 둘이다 — 대표님실(내 자리)과 직원실(AI 캐릭터 좌석).
+// 직원실 안에서는 같은 폴더 캐릭터끼리 묶여 이름표가 붙는다.
+const T = 16              // 논리 타일 크기(px)
+
+const SEAT_W = 44         // 좌석 한 칸의 폭
+const SEAT_H = 46         // 좌석 한 칸의 높이
+const SEATS_PER_ROW = 3
+const DEFAULT_SEATS = 6
+const MIN_ROOMS = 4        // 캐릭터가 없어도 사무실은 사무실처럼 보이게
+
+// 손가락 조작인지. 키보드가 없으니 탭으로 걷고, 판정도 넓혀야 한다
+const TOUCH = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
+// 예전엔 프레임마다 움직여서 화면 주사율에 따라 속도가 달라졌다.
+// 내부 브라우저(120Hz)에서 나오던 움직임을 기준으로 삼아 초당 값으로 고정한다.
+// 이제 60Hz 든 120Hz 든 어디서나 같은 속도다.
+const FPS = 120
+const WALK_KEY = 1.8 * FPS      // 키보드 이동 (px/초)
+const WALK_AUTO = 1.6 * FPS     // 목적지로 걸어갈 때
+// 점프는 눈에 보여야 뜻이 있다. 높이와 체공시간을 먼저 정하고 물리를 역산한다.
+//   최고 높이 h = g·T²/8,  초기 속도 v0 = g·T/2
+const JUMP_H = 20              // 최고 높이(px) — 캐릭터 키만큼 떠오른다
+const JUMP_T = 0.38            // 체공 시간(초)
+const GRAVITY = (8 * JUMP_H) / (JUMP_T * JUMP_T)
+const JUMP_V0 = (GRAVITY * JUMP_T) / 2
+
+/**
+ * 뛴 지 t 초일 때의 높이. 속도를 프레임마다 더하는 방식(오일러)은
+ * 프레임 간격에 따라 정점이 달라져서 60Hz 와 120Hz 가 다르게 보인다.
+ * 공식으로 바로 구하면 어디서나 똑같다.
+ */
+function jumpHeight(t) {
+  const h = JUMP_V0 * t - 0.5 * GRAVITY * t * t
+  return h > 0 ? h : 0
+}
+
+const STAFF_PAD_X = 10    // 직원실 안쪽 여백
+const STAFF_PAD_TOP = 26
+const STAFF_PAD_BOT = 10
+const BOSS_W = 108        // 대표님실 크기(논리 px)
+const BOSS_H = 100
+
+const PADP = 10           // 캔버스 바깥 여백(px)
+const GAPP = 16           // 캔버스 바깥 여백 계산용
+const ROOM_GAP = 24       // 방 사이 간격(px) — 창 크기와 무관하게 고정
+const SMOOTH = 14         // 손님 위치 따라가는 빠르기 (클수록 즉각적)
+
+// 내 캐릭터 기본 외모 — 외모 창에서 바꿀 수 있다
+const MY_LOOK_DEFAULT = { hair: 'cap', skin: 0, hairColor: 3, hue: '#4f4f4f' }
+
+import { THEMES, DEFAULT_THEME, SKIN_TONES, drawHair, drawFloorTile, drawSprite, loadSheet, drawPerson, CHAR_SHEET } from '/themes.js'
+
+export class Office {
+  constructor(canvas, { onPick, onApproach, onEmptySeat, onSeats } = {}) {
+    this.cv = canvas
+    this.ctx = canvas.getContext('2d')
+    this.onPick = onPick
+    this.onApproach = onApproach
+    this.onEmptySeat = onEmptySeat
+    this.onSeats = onSeats
+    this.near = null           // 지금 곁에 서 있는 캐릭터
+    this.themeId = DEFAULT_THEME
+    loadSheet(THEMES[DEFAULT_THEME].sheet)
+    loadSheet(CHAR_SHEET)
+    this.roster = []
+    this.active = null
+    this.bubbles = new Map()      // name -> {text, until}
+    this.meBubble = null          // 내 캐릭터 말풍선 {text, until}
+    this.bubbleQueue = []         // 이번 프레임에 그릴 말풍선 — 맨 마지막에 한꺼번에
+    this.frame = 0
+    this.hover = null
+    this.seats = []               // {name|empty, x, y, w, h}
+    this.buttons = []             // 좌석 +/- 히트박스
+    this.seatsDefault = DEFAULT_SEATS
+    this.seatsByCwd = {}          // 폴더별 좌석 수 (없으면 기본값)
+    this.myLook = { ...MY_LOOK_DEFAULT }
+    this.homeSet = false
+    this.guests = []              // 다른 기기에서 접속한 사람들
+    this.guestState = new Map()   // 손님별 표시 상태 (id -> {seq, t, x, y}) — 점프 재생과 위치 보간
+    this.myId = null
+    this.scale = 3
+    // 플레이어(나) — 명령을 내리면 그 캐릭터 자리로 걸어간다
+    this.me = { x: 24, y: 24, tx: 24, ty: 24, dir: 1, moving: false, onArrive: null,
+                jump: 0, jumpT: null, jumpSeq: 0, keys: new Set() }
+    this.#bindKeys()
+
+    canvas.addEventListener('mousemove', e => this.#onMove(e))
+    canvas.addEventListener('mouseleave', () => { this.hover = null; this.cv.style.cursor = 'default' })
+    canvas.addEventListener('click', e => {
+      const p = this.#pt(e)
+      const btn = this.buttons.find(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
+      if (btn) {
+        const room = this.layout.boxes.find(b => b.kind === 'staff' && b.room.key === btn.key)?.room
+        if (!room) return
+        const floor = Math.max(1, room.chars.length)
+        // 빈 방(cwd 없음)의 +/- 는 '새 방 기본 좌석 수' 를 바꾼다
+        this.onSeats?.(room.cwd, Math.max(floor, Math.min(24, room.seats + btn.delta)))
+        return
+      }
+      const hit = this.#hit(e)
+      if (hit) {
+        if (hit.empty) this.onEmptySeat?.(hit.cwd)
+        else this.onPick?.(hit.name)
+        return
+      }
+      this.walkToPoint(p.x, p.y)   // 아무것도 아닌 곳 = 거기로 걸어가라
+    })
+    const ro = new ResizeObserver(() => this.#scheduleFit())
+    ro.observe(canvas.parentElement)
+    // 기록창 접기/펴기는 CSS 전환이라, 끝난 뒤 최종 크기로 한 번 더 맞춘다
+    canvas.parentElement.parentElement?.addEventListener('transitionend', () => this.#scheduleFit())
+    this.#fit()
+    this.#loop()
+  }
+
+  /**
+   * ResizeObserver 콜백 안에서 캔버스 크기를 바로 고치면 같은 관측 주기 안에서
+   * 레이아웃이 또 바뀌어 브라우저가 'loop completed with undelivered notifications'
+   * 를 낸다. 다음 프레임으로 미뤄 관측 주기 밖에서 고친다.
+   */
+  #scheduleFit() {
+    if (this.fitQueued) return
+    this.fitQueued = true
+    requestAnimationFrame(() => { this.fitQueued = false; this.#fit() })
+  }
+
+  setRoster(list) { this.roster = list; this.#fit() }
+  /** 이름이 바뀌면 이름으로 붙잡고 있던 것들도 따라 옮긴다 */
+  renameChar(from, to) {
+    if (this.bubbles.has(from)) { this.bubbles.set(to, this.bubbles.get(from)); this.bubbles.delete(from) }
+    if (this.active === from) this.active = to
+    if (this.near === from) this.near = to
+    if (this.hover === from) this.hover = to
+    if (this.me.goal === from) this.me.goal = to
+  }
+
+  /** 다른 기기 접속자 목록 (나는 빼고 그린다) */
+  setGuests(list, myId) {
+    this.myId = myId ?? this.myId
+    this.guests = (list ?? []).filter(g => g.id !== this.myId)
+    // 나간 사람의 점프 상태는 들고 있을 이유가 없다
+    const here = new Set(this.guests.map(g => g.id))
+    for (const id of this.guestState.keys()) if (!here.has(id)) this.guestState.delete(id)
+  }
+
+  setSeats({ def, byCwd } = {}) {
+    if (def != null) this.seatsDefault = Math.max(1, Math.min(24, def | 0))
+    if (byCwd) this.seatsByCwd = { ...byCwd }
+    this.#fit()
+  }
+  setMyLook(look) { this.myLook = { ...MY_LOOK_DEFAULT, ...(look ?? {}) } }
+  setActive(name) { this.active = name }
+  setTheme(id) {
+    if (!THEMES[id]) return
+    this.themeId = id
+    loadSheet(THEMES[id].sheet)
+  }
+
+  #sprite(g, key, dx, dy, dw, dh) { return drawSprite(g, this.theme, key, dx, dy, dw, dh) }
+  get theme() { return THEMES[this.themeId] ?? THEMES[DEFAULT_THEME] }
+
+  /** 방향키·WASD 로 직접 걷고, 스페이스로 점프한다 */
+  #bindKeys() {
+    const MAP = {
+      ArrowLeft: 'l', KeyA: 'l', ArrowRight: 'r', KeyD: 'r',
+      ArrowUp: 'u', KeyW: 'u', ArrowDown: 'd', KeyS: 'd',
+    }
+    const typing = () => {
+      const el = document.activeElement
+      return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+    }
+    window.addEventListener('keydown', e => {
+      if (typing()) return
+      if (e.code === 'Space') {
+        e.preventDefault()
+        if (this.me.jumpT == null) {                      // 바닥에 있을 때만
+          this.me.jumpT = 0
+          this.me.jumpSeq = (this.me.jumpSeq ?? 0) + 1    // 남들에게 '방금 뛰었다'고 알리는 번호
+        }
+        return
+      }
+      const k = MAP[e.code]
+      if (!k) return
+      e.preventDefault()
+      this.me.keys.add(k)
+      this.me.moving = false                            // 수동 조작이 자동 이동을 끊는다
+      this.me.onArrive = null
+      this.me.goal = null
+      // 짧게 톡 눌러도 한 걸음 가도록 즉시 한 스텝
+      this.#moveBy({ l: [-1, 0], r: [1, 0], u: [0, -1], d: [0, 1] }[k], 3)
+    })
+    window.addEventListener('keyup', e => {
+      const k = MAP[e.code]
+      if (k) this.me.keys.delete(k)
+    })
+    window.addEventListener('blur', () => this.me.keys.clear())
+  }
+
+  /** 찍은 자리로 걸어간다 (터치 조작의 기본 이동) */
+  walkToPoint(x, y) {
+    const m = this.me
+    const maxX = (this.layout?.world.w ?? 999) - 18, maxY = (this.layout?.world.h ?? 999) - 32
+    m.tx = Math.max(2, Math.min(maxX, x - 8))
+    m.ty = Math.max(2, Math.min(maxY, y - 12))
+    m.goal = null
+    m.onArrive = null
+    m.keys.clear()
+    m.moving = true
+  }
+
+  /** 플레이어를 캐릭터 옆으로 보낸다. 도착하면 onArrive 를 부른다. */
+  walkTo(name, onArrive) {
+    const seat = this.seats.find(s => s.name === name)
+    if (!seat) { onArrive?.(); return }
+    const spot = this.#standAt(seat)
+    this.me.tx = spot.x
+    this.me.ty = spot.y
+    this.me.onArrive = onArrive
+    this.me.goal = name          // 가는 길에 스쳐 지나가는 캐릭터로 목표가 바뀌지 않게
+    this.me.moving = true
+  }
+
+  /** 플레이어가 그 캐릭터 옆에 이미 서 있나 */
+  isBeside(name) {
+    const seat = this.seats.find(s => s.name === name)
+    if (!seat) return true
+    const p = this.#standAt(seat)
+    return Math.hypot(this.me.x - p.x, this.me.y - p.y) < 3
+  }
+
+  /** 그 자리에 말을 걸 때 서는 위치 — 책상 바로 앞 */
+  #standAt(seat) {
+    return { x: seat.x + seat.w / 2 - 8, y: seat.y + seat.h - 12 }
+  }
+  bubble(name, text) { this.bubbles.set(name, { text: text.slice(0, 140), until: Date.now() + 6000 }) }
+  /** 내 캐릭터가 하는 말 */
+  sayMe(text) { this.meBubble = { text: String(text).slice(0, 140), until: Date.now() + 6000 } }
+
+  // ── 배치 ──────────────────────────────────────────────
+
+  /**
+   * 방 계획. 폴더 하나가 방 하나다. 방 이름은 폴더명이고,
+   * 폴더명이 겹치면 상위 폴더까지 붙여 구분한다.
+   */
+  #plan() {
+    const hues = this.theme.hues
+    const byCwd = new Map()
+    for (const c of this.roster) {
+      if (!byCwd.has(c.cwd)) byCwd.set(c.cwd, [])
+      byCwd.get(c.cwd).push(c)
+    }
+    const labels = roomLabels([...byCwd.keys()])
+    const rooms = [...byCwd.entries()].map(([cwd, chars], i) => {
+      const seats = Math.max(this.seatsByCwd[cwd] ?? this.seatsDefault, chars.length, 1)
+      return {
+        key: cwd, cwd, chars, seats,
+        rows: Math.ceil(seats / SEATS_PER_ROW),
+        label: labels.get(cwd),
+        hue: hues[i % hues.length],
+      }
+    })
+    // 폴더 방이 모자라면 빈 방으로 채운다. 빈 책상을 눌러 캐릭터를 앉히면 된다
+    const seats = Math.max(1, this.seatsDefault)
+    while (rooms.length < MIN_ROOMS) {
+      rooms.push({
+        key: `vacant:${rooms.length}`, cwd: null, chars: [], seats,
+        rows: Math.ceil(seats / SEATS_PER_ROW),
+        label: `빈 방 ${rooms.length + 1}`,
+        hue: hues[rooms.length % hues.length],
+        vacant: true,
+      })
+    }
+    return rooms
+  }
+
+  #staffSize(seats, rows) {
+    // 좌석이 한 줄도 못 채우면 방도 그만큼만 넓힌다
+    const cols = Math.max(1, Math.min(SEATS_PER_ROW, seats))
+    return {
+      w: STAFF_PAD_X * 2 + cols * SEAT_W,
+      h: STAFF_PAD_TOP + rows * SEAT_H + STAFF_PAD_BOT,
+    }
+  }
+
+  /**
+   * 대표님실 + 폴더별 방을 격자에 담는다. 배율이 가장 커지는 열 수를 고르고,
+   * 컨테이너에 딱 맞추므로 스크롤바가 생기지 않는다.
+   */
+  /**
+   * 사무실(월드)의 생김새는 창 크기와 무관하게 고정한다.
+   * 예전엔 창에 맞춰 열 수와 간격이 달라져서, 같은 좌표가 기기마다 다른 곳을 가리키고
+   * 창 크기를 바꾸면 캐릭터가 순간이동했다.
+   * 이제 월드는 늘 같고, 화면에 맞추는 건 배율(scale)과 화면 중앙 정렬(cam)뿐이다.
+   */
+  #world() {
+    const items = [
+      { kind: 'boss', w: BOSS_W, h: BOSS_H },
+      ...this.#plan().map(r => ({ kind: 'staff', room: r, ...this.#staffSize(r.seats, r.rows) })),
+    ]
+    const cellW = Math.max(...items.map(i => i.w))
+    const cellH = Math.max(...items.map(i => i.h))
+    const n = items.length
+    // 열 수는 방 개수만으로 정한다 — 창 크기가 끼어들면 안 된다
+    const cols = n <= 2 ? n : n <= 6 ? 2 : n <= 12 ? 3 : 4
+    const rows = Math.ceil(n / cols)
+    const w = PADP * 2 + cols * cellW + (cols - 1) * ROOM_GAP
+    const h = PADP * 2 + rows * cellH + (rows - 1) * ROOM_GAP
+    const boxes = items.map((it, i) => ({
+      ...it,
+      x: PADP + (i % cols) * (cellW + ROOM_GAP) + (cellW - it.w) / 2,
+      y: PADP + Math.floor(i / cols) * (cellH + ROOM_GAP) + (cellH - it.h) / 2,
+    }))
+    return { boxes, w, h, cols, rows }
+  }
+
+  #layout(avail) {
+    const world = this.#world()
+    const raw = Math.min(avail.w / world.w, avail.h / world.h)
+    // 0.125 단위로 스냅 — 픽셀 흔들림은 줄이되 공간은 덜 버린다.
+    // 아주 작을 때는 스냅을 포기하고 정확히 맞춘다 (하한을 두면 넘친다)
+    const snapped = Math.floor(raw * 8) / 8
+    const scale = snapped >= 0.5 ? Math.min(8, snapped) : Math.max(0.02, raw)
+
+    // 캔버스는 컨테이너를 꽉 채우고(바닥이 끝까지 깔리게), 월드는 그 안에서 가운데
+    const cw = Math.max(world.w, avail.w / scale)
+    const ch = Math.max(world.h, avail.h / scale)
+    const cam = { x: Math.round((cw - world.w) / 2), y: Math.round((ch - world.h) / 2) }
+    return { boxes: world.boxes, scale, w: cw, h: ch, world, cam }
+  }
+
+  #fit() {
+    // 여백을 어림잡으면 그만큼 넘친다. clientWidth 는 스크롤바와 테두리를 뺀 값이니
+    // 거기서 실제 padding 만 더 빼면 그게 진짜 쓸 수 있는 폭이다.
+    const el = this.cv.parentElement
+    const cs = getComputedStyle(el)
+    const px = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0)
+    const py = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+    const avail = { w: Math.max(120, el.clientWidth - px), h: Math.max(120, el.clientHeight - py) }
+    const lay = this.#layout(avail)
+    this.layout = lay
+
+    // CSS 크기는 컨테이너 안에 정확히 들어가게, 백킹스토어는 화면 밀도만큼.
+    // 크기가 그대로면 DOM 을 건드리지 않는다 — 안 그러면 ResizeObserver 가 계속 되돌아온다.
+    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    const cssW = lay.w * lay.scale, cssH = lay.h * lay.scale
+    this.scale = lay.scale * dpr
+    if (this.fitSig !== `${cssW}x${cssH}x${dpr}`) {
+      this.fitSig = `${cssW}x${cssH}x${dpr}`
+      this.cv.style.width = `${cssW}px`
+      this.cv.style.height = `${cssH}px`
+      this.cv.width = Math.max(1, Math.round(cssW * dpr))
+      this.cv.height = Math.max(1, Math.round(cssH * dpr))
+      this.ctx.imageSmoothingEnabled = false
+    }
+
+    // 아직 자리를 안 잡았으면 대표님실에 세운다
+    if (!this.homeSet) { this.goHome(); this.homeSet = true; return }
+    // 배치가 바뀌면 화면 밖으로 밀려나지 않게 붙잡아 둔다
+    const m = this.me
+    const maxX = lay.world.w - 18, maxY = lay.world.h - 32
+    m.x = Math.max(2, Math.min(maxX, m.x)); m.y = Math.max(2, Math.min(maxY, m.y))
+    m.tx = Math.max(2, Math.min(maxX, m.tx)); m.ty = Math.max(2, Math.min(maxY, m.ty))
+  }
+
+  /** 내 캐릭터를 대표님실 자리로 되돌린다 */
+  goHome() {
+    const b = this.layout?.boxes.find(x => x.kind === 'boss')
+    if (!b) return
+    const m = this.me
+    m.x = m.tx = b.x + b.w / 2 - 8
+    m.y = m.ty = b.y + b.h - 34
+    m.moving = false; m.onArrive = null
+  }
+
+  // ── 루프 ──────────────────────────────────────────────
+
+  /**
+   * requestAnimationFrame 은 화면 주사율만큼 불린다. 프레임마다 같은 거리를 더하면
+   * 120Hz 화면에서 두 배로 빨라진다. 그래서 지난 시간(dt)으로 계산한다.
+   * frame 은 60fps 로 세던 값이라 기존 애니메이션 식을 그대로 두려고 60을 곱해 올린다.
+   */
+  #loop(now) {
+    const t = now ?? performance.now()
+    const dt = Math.min(0.05, Math.max(0, (t - (this.lastT ?? t)) / 1000))  // 큰 끊김은 잘라낸다
+    this.lastT = t
+    this.frame += dt * FPS
+    this.#draw(dt)
+    requestAnimationFrame(n => this.#loop(n))
+  }
+
+  #draw(dt = 1 / FPS) {
+    const g = this.ctx, s = this.scale
+    g.save(); g.scale(s, s)
+    g.imageSmoothingEnabled = false
+
+    // 바닥
+    const t = this.theme
+    const wT = this.cv.width / s / T, hT = this.cv.height / s / T
+    for (let y = 0; y < hT; y++) for (let x = 0; x < wT; x++) drawFloorTile(g, t, x, y, T)
+
+    this.seats = []
+    this.buttons = []
+    this.bubbleQueue = []
+    // 바닥은 캔버스 전체에 깔았고, 여기서부터는 월드 좌표계로 옮긴다.
+    // 좌표가 창 크기에 안 흔들려야 기기끼리 같은 자리를 가리킨다.
+    g.translate(this.layout.cam.x, this.layout.cam.y)
+    for (const b of this.layout.boxes) {
+      if (b.kind === 'boss') this.#bossRoom(g, b)
+      else this.#staffRoom(g, b, b.room)
+    }
+
+    this.#stepMe(dt)
+    for (const gu of this.guests) this.#guest(g, gu, dt)
+    this.#drawMe(g)
+    for (const b of this.bubbleQueue) this.#bubble(g, b.x, b.y, b.text, b.hue)
+    g.restore()
+  }
+
+  /** 다른 기기에서 접속한 사람. 내 캐릭터와 같은 방식으로 그리고 이름을 붙인다 */
+  #guest(g, gu, dt = 0) {
+    if (!Number.isFinite(gu.x) || !Number.isFinite(gu.y)) return
+
+    // 점프는 번호만 받아 각자 화면에서 재생한다.
+    // 높이를 초당 몇 번 받아 그리면 뚝뚝 끊기고, 시계가 달라도 어긋난다.
+    const seq = gu.jumpSeq ?? 0
+    const j = this.guestState.get(gu.id) ?? { seq, t: null, x: gu.x, y: gu.y }
+    if (seq > j.seq) j.t = 0            // 오른 경우만 새 점프
+    j.seq = seq
+    if (j.t != null) { j.t += dt; if (j.t >= JUMP_T) j.t = null }
+
+    // 위치는 초당 10번쯤 오므로 그대로 찍으면 뚝뚝 끊긴다. 받은 자리로 부드럽게 따라간다.
+    const far = Math.hypot(gu.x - j.x, gu.y - j.y)
+    if (far > 120) { j.x = gu.x; j.y = gu.y }        // 순간이동급이면 그냥 옮긴다
+    else {
+      const k = Math.min(1, dt * SMOOTH)
+      j.x += (gu.x - j.x) * k
+      j.y += (gu.y - j.y) * k
+    }
+    this.guestState.set(gu.id, j)
+    const lift = j.t != null ? jumpHeight(j.t) : 0
+    const pos = { x: j.x, y: j.y }
+
+    const x = Math.round(pos.x), y = Math.round(pos.y - lift)
+    const t = this.theme
+    g.save()
+    g.globalAlpha = 0.9
+    const sh = Math.max(0.25, 1 - lift / (JUMP_H * 1.2))
+    g.fillStyle = `rgba(0,0,0,${0.2 * sh})`
+    g.fillRect(x + 2 + (1 - sh) * 2, Math.round(pos.y) + 21, 12 - (1 - sh) * 4, 3)
+    const look = gu.look ?? MY_LOOK_DEFAULT
+    if (!drawPerson(g, x, y + 4, look, look.hue ?? '#37aaa5')) {
+      g.fillStyle = look.hue ?? '#37aaa5'
+      g.fillRect(x + 2, y + 9, 12, 9)
+      g.fillStyle = SKIN_TONES[0]; g.fillRect(x + 3, y, 10, 9)
+    }
+    g.restore()
+
+    const nm = (gu.name || '손님').slice(0, 10)
+    g.font = '6px monospace'
+    const w = g.measureText(nm).width + 5
+    g.fillStyle = t.accentTag ?? '#1d3d43'
+    g.fillRect(x + 8 - w / 2, y + 23, w, 8)
+    g.fillStyle = '#8fe3ec'
+    g.fillText(nm, x + 10 - w / 2, y + 29)
+
+    // 손님이 한 말도 같은 큐로 — 내 말풍선과 똑같이 보인다
+    if (gu.say) this.bubbleQueue.push({ x: x + 8, y: y - 3, text: gu.say, hue: '#4bb8c4' })
+  }
+
+  #stepMe(dt = 1 / FPS) {
+    const m = this.me
+
+    // 점프 (표시만 위로 뜬다 — 이동과 무관)
+    if (m.jumpT != null) {
+      m.jumpT += dt
+      m.jump = jumpHeight(m.jumpT)
+      if (m.jumpT >= JUMP_T) { m.jump = 0; m.jumpT = null }
+    }
+
+    // 키보드 수동 이동 (누르고 있는 동안)
+    if (m.keys.size) {
+      let dx = 0, dy = 0
+      if (m.keys.has('l')) dx -= 1
+      if (m.keys.has('r')) dx += 1
+      if (m.keys.has('u')) dy -= 1
+      if (m.keys.has('d')) dy += 1
+      if (dx || dy) this.#moveBy([dx, dy], WALK_KEY * dt)
+      return
+    }
+
+    if (!m.moving) return
+    const dx = m.tx - m.x, dy = m.ty - m.y
+    const dist = Math.hypot(dx, dy)
+    const SPEED = WALK_AUTO * dt
+    if (dist < SPEED) {
+      m.x = m.tx; m.y = m.ty; m.moving = false
+      this.#checkNear(m.goal)      // 도착했으면 옆자리가 아니라 목표를 고른다
+      m.goal = null
+      const cb = m.onArrive; m.onArrive = null
+      cb?.()
+      return
+    }
+    if (Math.abs(dx) > 0.5) m.dir = dx > 0 ? 1 : -1
+    m.x += (dx / dist) * SPEED
+    m.y += (dy / dist) * SPEED
+    this.#checkNear()
+  }
+
+  /** 플레이어를 한 스텝 움직인다. 캔버스 밖으로는 못 나간다. */
+  #moveBy(vec, speed) {
+    if (!vec) return
+    const [dx, dy] = vec
+    if (!dx && !dy) return
+    const m = this.me
+    const n = Math.hypot(dx, dy) || 1
+    m.x += (dx / n) * speed
+    m.y += (dy / n) * speed
+    if (dx) m.dir = dx > 0 ? 1 : -1
+    const maxX = this.cv.width / this.scale - 18
+    const maxY = this.cv.height / this.scale - 32
+    m.x = Math.max(2, Math.min(maxX, m.x))
+    m.y = Math.max(2, Math.min(maxY, m.y))
+    m.tx = m.x; m.ty = m.y
+    m.lastStepAt = this.frame
+    this.#checkNear()
+  }
+
+  /**
+   * 곁에 다가가면 그 캐릭터가 자동으로 선택된다.
+   * 경계에서 깜빡이지 않도록 들어올 때와 나갈 때 반경을 다르게 둔다.
+   */
+  #checkNear(prefer) {
+    const ENTER = 26, LEAVE = 38
+    if (prefer && this.seats.some(s => s.name === prefer)) {
+      if (this.near !== prefer) { this.near = prefer; this.onApproach?.(prefer) }
+      return
+    }
+    // 특정 캐릭터에게 걸어가는 중이면 도착할 때까지 목표를 유지한다
+    const locked = this.me.moving && this.me.goal
+    const cx = this.me.x + 8, cy = this.me.y + 12
+    let best = null, bestD = Infinity
+    for (const s of this.seats) {
+      if (s.empty) continue
+      const d = Math.hypot(cx - (s.x + s.w / 2), cy - (s.y + s.h / 2))
+      if (d < bestD) { bestD = d; best = s.name }
+    }
+    if (this.near) {
+      // 이미 곁에 있는 상대에서 충분히 멀어져야 벗어난 것으로 본다
+      const cur = this.seats.find(s => s.name === this.near)
+      const dCur = cur ? Math.hypot(cx - (cur.x + cur.w / 2), cy - (cur.y + cur.h / 2)) : Infinity
+      if (dCur > LEAVE) this.near = null
+      else if (!locked && best !== this.near && bestD < ENTER && bestD < dCur - 6) {
+        this.near = best
+        this.onApproach?.(best)
+      }
+      return
+    }
+    if (best && bestD < ENTER && (!locked || best === this.me.goal)) {
+      this.near = best
+      this.onApproach?.(best)
+    }
+  }
+
+  #drawMe(g) {
+    const m = this.me
+    const stepping = m.moving || m.keys.size || (this.frame - (m.lastStepAt ?? -99) < 12)
+    const walk = stepping ? (Math.floor(this.frame / 6) % 2) : 0
+    const x = Math.round(m.x), y = Math.round(m.y - m.jump)
+    const ME = this.theme.tagInk, ME2 = shade(this.theme.tagInk, -60)
+
+    // 그림자 (점프하면 작아진다)
+    const sh = Math.max(0.25, 1 - m.jump / (JUMP_H * 1.2))   // 뜰수록 그림자가 작아진다
+    g.fillStyle = `rgba(0,0,0,${0.22 * sh})`
+    g.fillRect(Math.round(m.x) + 2 + (1 - sh) * 2, Math.round(m.y) + 21, 12 - (1 - sh) * 4, 3)
+
+    // 사람 — 걸을 때 1px 씩 들썩인다
+    if (!drawPerson(g, x, y + 4 - walk, this.myLook, this.myLook.hue)) {
+      // 다리
+      g.fillStyle = ME2
+      g.fillRect(x + 3, y + 17, 4, 5 - walk); g.fillRect(x + 9, y + 17, 4, 5 + walk - 1)
+      // 몸
+      g.fillStyle = ME; g.fillRect(x + 2, y + 9, 12, 9)
+      // 팔
+      g.fillRect(x + (m.dir > 0 ? 14 : -1), y + 10 + walk, 2, 6)
+      // 머리
+      g.fillStyle = SKIN_TONES[0]; g.fillRect(x + 3, y, 10, 9)
+      g.fillStyle = shade(this.theme.tagBg, 24); g.fillRect(x + 2, y - 1, 12, 4)
+      // 눈 (바라보는 방향)
+      g.fillStyle = this.theme.tagBg
+      g.fillRect(x + (m.dir > 0 ? 9 : 5), y + 4, 2, 2)
+    }
+
+    // 이름표
+    g.font = '6px monospace'
+    const w = g.measureText('나').width + 4
+    g.fillStyle = this.theme.tagBg; g.fillRect(x + 8 - w / 2, y + 23, w, 8)
+    g.fillStyle = this.theme.tagInk; g.fillText('나', x + 10 - w / 2, y + 29)
+
+    // 내 말풍선도 같은 큐로 — 다른 캐릭터에 가리지 않는다
+    const b = this.meBubble
+    if (b && b.until > Date.now()) this.bubbleQueue.push({ x: x + 8, y: y - 3, text: b.text })
+    else if (b) this.meBubble = null
+  }
+
+  /** 방 껍데기 — 테두리와 이름표 */
+  #shell(g, r, hue, label) {
+    g.strokeStyle = hue; g.lineWidth = 1
+    g.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1)
+    g.font = '6px monospace'
+    const tw = g.measureText(label).width + 6
+    g.fillStyle = hue; g.fillRect(r.x + 4, r.y - 4, tw, 9)
+    g.fillStyle = '#0e1518'; g.fillText(label, r.x + 7, r.y + 2.5)
+  }
+
+  /** 대표님실 — 내 자리 */
+  #bossRoom(g, r) {
+    const t = this.theme
+    const hue = t.hues[0]
+    this.#shell(g, r, hue, '대표님실')
+    this.#sprite(g, 'mapL', r.x + 8, r.y + 6, 16, 16)
+    this.#sprite(g, 'mapR', r.x + 24, r.y + 6, 16, 16)
+    this.#sprite(g, 'frame', r.x + r.w - 26, r.y + 6, 16, 16)
+    this.#sprite(g, 'shelf', r.x + 6, r.y + r.h - 20, 16, 16)
+    this.#plant(g, r.x + r.w - 16, r.y + r.h - 18)
+    // 대표 책상 (세 칸짜리)
+    const dx = r.x + (r.w - 48) / 2, dy = r.y + 40
+    if (this.#sprite(g, 'deskL', dx, dy, 16, 16)) {
+      this.#sprite(g, 'deskR', dx + 16, dy, 16, 16)
+      this.#sprite(g, 'deskR', dx + 32, dy, 16, 16)
+    } else {
+      g.fillStyle = t.deskEdge; g.fillRect(dx, dy + 11, 48, 4)
+      g.fillStyle = t.desk; g.fillRect(dx, dy, 48, 12)
+      g.fillStyle = t.deskTop; g.fillRect(dx, dy, 48, 3)
+    }
+    this.#monitor(g, dx + 4, dy - 9, false)
+  }
+
+  /** 폴더 방 하나 — 방 이름은 폴더명 */
+  #staffRoom(g, r, room) {
+    g.save()
+    if (room.vacant) g.globalAlpha = 0.45      // 아직 아무도 없는 방
+    this.#shell(g, r, room.hue, room.label)
+    this.#sprite(g, 'plant2', r.x + r.w - 24, r.y + r.h - 18, 16, 16)
+    this.#sprite(g, 'frame', r.x + r.w - 26, r.y + 5, 16, 16)
+    this.#plant(g, r.x + 8, r.y + r.h - 18)
+
+    for (let i = 0; i < room.seats; i++) {
+      const sx = r.x + STAFF_PAD_X + (i % SEATS_PER_ROW) * SEAT_W + 6
+      const sy = r.y + STAFF_PAD_TOP + Math.floor(i / SEATS_PER_ROW) * SEAT_H
+      const c = room.chars[i]
+      if (!c) { this.#emptySeat(g, sx, sy + 18, room.cwd); continue }   // cwd 가 null 이면 폴더부터 고른다
+      const hue = c.look?.hue ?? room.hue
+      const busy = c.state === 'working' || c.state === 'starting'
+      const y = sy + 18
+      // 앉은 모습이 되도록 몸 → 책상 → 모니터 순으로 겹친다
+      this.#character(g, sx + 11, y - 18, c, hue, 'body')
+      this.#desk(g, sx, y)
+      this.#monitor(g, sx, y - 10, busy)
+      this.#character(g, sx + 11, y - 18, c, hue, 'over')
+      this.seats.push({ name: c.name, x: sx - 4, y: y - 20, w: 38, h: 44 })
+    }
+
+    this.#seatButtons(g, r, room)
+    g.restore()
+  }
+
+  /** 빈 좌석 — 눌러서 캐릭터를 앉힐 수 있다 */
+  #emptySeat(g, sx, y, cwd) {
+    g.save(); g.globalAlpha = 0.34
+    this.#desk(g, sx, y)
+    g.restore()
+    g.strokeStyle = this.theme.tagInk + '44'; g.lineWidth = 1
+    g.setLineDash([2, 2])
+    g.strokeRect(sx - 3.5, y - 14.5, 36, 31)
+    g.setLineDash([])
+    g.fillStyle = this.theme.tagInk + '66'; g.font = '8px monospace'; g.textAlign = 'center'
+    g.fillText('+', sx + 14, y - 3)
+    g.textAlign = 'left'
+    this.seats.push({ empty: true, cwd, x: sx - 4, y: y - 15, w: 38, h: 32 })
+  }
+
+  /** 좌석 수 조절 — 방 오른쪽 위 */
+  #seatButtons(g, r, room) {
+    const t = this.theme
+    const bw = 9, bh = 9, gap = 2
+    const label = String(room.seats)
+    g.font = '6px monospace'
+    const lw = Math.max(8, g.measureText(label).width + 2)
+    const total = bw + gap + lw + gap + bw
+    let x = r.x + r.w - total - 4
+    const y = r.y - 5
+    const chip = (txt, delta, enabled) => {
+      g.fillStyle = enabled ? t.tagInk : t.tagInk + '44'
+      g.fillRect(x, y, bw, bh)
+      g.fillStyle = t.tagBg; g.textAlign = 'center'
+      g.fillText(txt, x + bw / 2, y + bh - 2.5)
+      g.textAlign = 'left'
+      if (enabled) this.buttons.push({ key: room.key, delta, x: x - 2, y: y - 2, w: bw + 4, h: bh + 4 })
+      x += bw + gap
+    }
+    const used = room.chars.length
+    chip('-', -1, room.seats > Math.max(1, used))
+    g.fillStyle = t.tagInk + 'aa'; g.textAlign = 'center'
+    g.fillText(label, x + lw / 2, y + bh - 2.5)
+    g.textAlign = 'left'
+    x += lw + gap
+    chip('+', +1, room.seats < 24)
+  }
+
+  #desk(g, x, y) {
+    const t = this.theme
+    // 스프라이트 책상이 있으면 두 칸으로 이어 붙인다
+    if (this.#sprite(g, 'deskL', x - 2, y - 1, 16, 16)) {
+      this.#sprite(g, 'deskR', x + 14, y - 1, 16, 16)
+    } else {
+      g.fillStyle = t.deskEdge; g.fillRect(x - 2, y + 10, 32, 4)
+      g.fillStyle = t.desk; g.fillRect(x - 2, y, 32, 12)
+      g.fillStyle = t.deskTop; g.fillRect(x - 2, y, 32, 3)
+    }
+  }
+
+  /** 모니터는 책상 위에 올라간다 — 일하는 중이면 화면이 켜진다 */
+  #monitor(g, x, y, working) {
+    const t = this.theme
+    g.fillStyle = t.monitor; g.fillRect(x, y, 12, 11)
+    g.fillStyle = working && Math.floor(this.frame / 20) % 2 ? t.screenOn : t.screen
+    g.fillRect(x + 1, y + 1, 10, 8)
+  }
+
+  /**
+   * stage 'body' — 의자·몸·머리 (책상 뒤에 깔린다)
+   * stage 'over' — 이름표·상태·테두리·말풍선 (책상 위에 뜬다)
+   */
+  #character(g, x, y, c, hue, stage = 'body') {
+    const st = c.state
+    const asleep = st === 'asleep'
+    const working = st === 'working' || st === 'starting'
+    const bob = working ? (Math.floor(this.frame / 8) % 2) : 0
+    const t = this.theme
+
+    if (stage === 'over') return this.#characterTags(g, x, y, c, hue, st, asleep, working)
+
+    g.save()
+    if (asleep) g.globalAlpha = 0.4
+
+    // 의자 — 등받이만 어깨 뒤로 살짝 보인다
+    if (!this.#sprite(g, 'chair', x, y + 13, 16, 16)) {
+      g.fillStyle = t.chair; g.fillRect(x + 2, y + 20, 12, 6)
+    }
+
+    // 사람 — CC0 스프라이트가 있으면 그걸로, 없으면 도형으로
+    if (!drawPerson(g, x, y + 4 + bob, c.look, c.look?.hue ?? hue)) {
+      // 몸
+      g.fillStyle = hue
+      g.fillRect(x + 2, y + 12 + bob, 12, 9)
+      // 팔 (작업 중이면 움직임)
+      g.fillRect(x, y + 14 + bob + (working ? (this.frame % 16 < 8 ? 0 : 1) : 0), 3, 5)
+      g.fillRect(x + 13, y + 14 + bob + (working ? (this.frame % 16 < 8 ? 1 : 0) : 0), 3, 5)
+      // 머리
+      const skinTone = SKIN_TONES[(c.look?.skin ?? 0) % SKIN_TONES.length]
+      g.fillStyle = skinTone; g.fillRect(x + 3, y + 3 + bob, 10, 10)
+      g.fillStyle = shade(skinTone, -30); g.fillRect(x + 3, y + 11 + bob, 10, 2)
+      // 머리카락 — 캐릭터마다 고를 수 있다
+      drawHair(g, c.look?.hair ?? 'short', x, y + 2 + bob, shade(hue, -55))
+    }
+
+    g.restore()
+  }
+
+  #characterTags(g, x, y, c, hue, st, asleep, working) {
+    const t = this.theme
+
+    // 상태 표식
+    if (asleep) {
+      g.fillStyle = this.theme.tagInk + '99'; g.font = '6px monospace'
+      g.fillText('z', x + 15, y + 2 - (Math.floor(this.frame / 20) % 3))
+    } else if (st === 'blocked' || st === 'error') {
+      g.fillStyle = '#e0705c'; g.font = 'bold 8px monospace'
+      g.fillText('!', x + 15, y + 2)
+    } else if (working) {
+      const d = Math.floor(this.frame / 12) % 4
+      g.fillStyle = '#e0a95c'; g.font = '6px monospace'
+      g.fillText('.'.repeat(d), x + 15, y + 2)
+    }
+
+    // 이름표 — 앞에 단축키 번호를 붙인다 (1~9, 0 은 열 번째)
+    const idx = this.roster.findIndex(r => r.name === c.name)
+    const key = idx >= 0 && idx < 10 ? String((idx + 1) % 10) : null
+    const nm = c.name.slice(0, 8)
+    g.font = '6px monospace'
+    const kw = key ? g.measureText(key).width + 4 : 0
+    const w = g.measureText(nm).width + 4
+    const total = kw + w
+    const left = x + 8 - total / 2
+    if (key) {
+      g.fillStyle = hue
+      g.fillRect(left, y + 27, kw, 8)
+      g.fillStyle = t.tagBg
+      g.fillText(key, left + 2, y + 33)
+    }
+    g.fillStyle = this.active === c.name ? hue : t.tagBg
+    g.fillRect(left + kw, y + 27, w, 8)
+    g.fillStyle = this.active === c.name ? t.tagBg : t.tagInk
+    g.fillText(nm, left + kw + 2, y + 33)
+
+    // 선택/호버 테두리
+    if (this.active === c.name || this.hover === c.name) {
+      g.strokeStyle = hue; g.lineWidth = 1
+      g.strokeRect(x - 5.5, y - 5.5, 27, 42)
+    } else if (this.near === c.name) {
+      g.strokeStyle = hue + '77'; g.lineWidth = 1
+      g.strokeRect(x - 5.5, y - 5.5, 27, 42)
+    }
+
+    // 캐릭터가 스스로 알린 상태
+    if (c.status && !asleep) {
+      const msg = c.status.slice(0, 22)
+      g.font = '5px monospace'
+      const sw = g.measureText(msg).width + 4
+      g.fillStyle = t.tagBg + 'cc'; g.fillRect(x + 8 - sw / 2, y + 36, sw, 7)
+      g.fillStyle = hue; g.fillText(msg, x + 10 - sw / 2, y + 41)
+    }
+
+    // 말풍선은 방·캐릭터에 가리지 않도록 맨 마지막에 그린다
+    const b = this.bubbles.get(c.name)
+    if (b && b.until > Date.now()) this.bubbleQueue.push({ x: x + 8, y: y - 4, text: b.text, hue })
+    else if (b) this.bubbles.delete(c.name)
+  }
+
+  /** 6px monospace 기준으로 maxW 안에 들어가게 줄을 나눈다 (한국어라 공백이 없을 수도 있다) */
+  #wrap(g, text, maxW, maxLines) {
+    const lines = []
+    let line = ''
+    for (const ch of text.replace(/\s+/g, ' ')) {
+      const next = line + ch
+      if (g.measureText(next).width <= maxW) { line = next; continue }
+      if (ch === ' ') { lines.push(line); line = ''; continue }
+      // 공백에서 끊을 수 있으면 거기서 끊는다
+      const sp = line.lastIndexOf(' ')
+      if (sp > maxW / 16) { lines.push(line.slice(0, sp)); line = line.slice(sp + 1) + ch }
+      else { lines.push(line); line = ch }
+      if (lines.length >= maxLines) break
+    }
+    if (lines.length < maxLines && line) lines.push(line)
+    if (lines.length >= maxLines) {
+      // 넘치면 마지막 줄 끝을 … 로
+      let last = lines[maxLines - 1]
+      while (last.length > 1 && g.measureText(last + '…').width > maxW) last = last.slice(0, -1)
+      lines[maxLines - 1] = last + (text.length > lines.join('').length ? '…' : '')
+    }
+    return lines.slice(0, maxLines)
+  }
+
+  /**
+   * (x, y) 를 가리키는 말풍선. 여러 줄로 접고, 캔버스 밖으로 나가면 안쪽으로 민다.
+   * 잘라내지 않는 게 목적이라 clip 을 쓰지 않는다.
+   */
+  #bubble(g, ax, ay, text, hue) {
+    const LH = 8, PADX = 4, PADY = 3, TAIL = 3
+    const cam = this.layout?.cam ?? { x: 0, y: 0 }
+    const W = this.cv.width / this.scale - cam.x, H = this.cv.height / this.scale - cam.y
+    const minX = -cam.x, minY = -cam.y
+    g.font = '6px monospace'
+    const maxW = Math.min(132, Math.max(48, W - 12))
+    const lines = this.#wrap(g, text, maxW, 5)
+    if (!lines.length) return
+
+    const tw = Math.max(...lines.map(l => g.measureText(l).width))
+    const bw = Math.ceil(tw) + PADX * 2
+    const bh = lines.length * LH + PADY * 2
+
+    // 기본은 머리 위. 위가 모자라면 아래로 뒤집는다
+    const flip = ay - TAIL - bh < minY + 2
+    let bx = Math.round(ax - bw / 2)
+    let by = flip ? ay + TAIL + 10 : ay - TAIL - bh
+    bx = Math.max(minX + 2, Math.min(W - bw - 2, bx))
+    by = Math.max(minY + 2, Math.min(H - bh - 2, by))
+
+    const ink = this.theme.tagInk, bg = this.theme.tagBg
+    g.fillStyle = ink
+    g.fillRect(bx, by, bw, bh)
+    // 꼬리 — 말풍선을 밀었어도 가리키는 쪽에 붙어 있게 한다
+    const tx = Math.max(bx + 2, Math.min(bx + bw - 6, Math.round(ax) - 2))
+    g.fillRect(tx, flip ? by - TAIL : by + bh, 4, TAIL)
+    // 테두리 한 줄 — 어느 테마에서도 배경과 구분되도록
+    g.strokeStyle = hue ?? bg; g.lineWidth = 1
+    g.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1)
+
+    g.fillStyle = bg
+    lines.forEach((l, i) => g.fillText(l, bx + PADX, by + PADY + LH * (i + 1) - 2))
+  }
+
+  #plant(g, x, y) {
+    if (this.#sprite(g, 'plant', x - 2, y - 2, 16, 16)) return
+    g.fillStyle = this.theme.pot; g.fillRect(x + 2, y + 8, 8, 6)
+    g.fillStyle = this.theme.plant
+    g.fillRect(x + 5, y, 3, 9); g.fillRect(x + 1, y + 3, 4, 3); g.fillRect(x + 8, y + 2, 4, 3)
+  }
+
+  // ── 입력 ──────────────────────────────────────────────
+
+  #pt(e) {
+    const r = this.cv.getBoundingClientRect()
+    // CSS 로 줄여 그릴 수 있으니 실제 표시 크기 기준으로 환산한다
+    const kx = this.cv.width / r.width / this.scale
+    const ky = this.cv.height / r.height / this.scale
+    const cam = this.layout?.cam ?? { x: 0, y: 0 }
+    return { x: (e.clientX - r.left) * kx - cam.x, y: (e.clientY - r.top) * ky - cam.y }
+  }
+  #hit(e) {
+    const p = this.#pt(e)
+    // 손가락은 마우스보다 뭉툭하다. 터치 기기에서는 좌석 판정을 넓혀준다
+    const m = TOUCH ? 10 : 0
+    return this.seats.find(s =>
+      p.x >= s.x - m && p.x <= s.x + s.w + m && p.y >= s.y - m && p.y <= s.y + s.h + m) ?? null
+  }
+  #onMove(e) {
+    const p = this.#pt(e)
+    const btn = this.buttons.some(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
+    const hit = this.#hit(e)
+    this.hover = hit?.name ?? null
+    this.cv.style.cursor = (btn || hit) ? 'pointer' : 'default'
+  }
+}
+
+/** 폴더 경로 → 방 이름. 폴더명이 겹치면 상위 폴더까지 붙인다 */
+function roomLabels(cwds) {
+  const parts = p => p.split('/').filter(Boolean)
+  const base = p => parts(p).pop() ?? p
+  const seen = new Map()
+  for (const p of cwds) seen.set(base(p), (seen.get(base(p)) ?? 0) + 1)
+  return new Map(cwds.map(p => [p, seen.get(base(p)) > 1 ? parts(p).slice(-2).join('/') : base(p)]))
+}
+
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16)
+  const c = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+    .map(v => Math.max(0, Math.min(255, v + amt)))
+  return `#${c.map(v => v.toString(16).padStart(2, '0')).join('')}`
+}

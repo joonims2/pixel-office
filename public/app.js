@@ -1,0 +1,1206 @@
+import { Office } from '/office.js'
+import { THEMES, DEFAULT_THEME, HAIR, SKIN_TONES, drawHair, drawFloorTile, drawSprite, loadSheet,
+         drawPerson, CHAR_SHEET, CHAR_SKINS, CHAR_HAIR_COLORS, CHAR_OUTFITS } from '/themes.js'
+
+// 네트워크 접속용 토큰. URL 에 ?t= 로 들어오면 저장해두고 이후 요청에 붙인다.
+const TOKEN = (() => {
+  const q = new URLSearchParams(location.search).get('t')
+  if (q) { try { localStorage.setItem('po.token', q) } catch {} 
+           history.replaceState(null, '', location.pathname); return q }
+  try { return localStorage.getItem('po.token') ?? '' } catch { return '' }
+})()
+const withToken = path => TOKEN ? path + (path.includes('?') ? '&' : '?') + 't=' + encodeURIComponent(TOKEN) : path
+
+const $ = s => document.querySelector(s)
+const el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n }
+
+const state = {
+  roster: [], active: null,
+  logs: new Map(),      // name -> entries[]
+  live: new Map(),      // name -> 스트리밍 중인 텍스트
+  tools: new Map(),     // toolId -> DOM node
+  ws: null,
+  perms: new Map(),   // who -> permissionRequest
+  access: null,       // {lanEnabled, token, addresses, port}
+  usage: null,        // {fiveHour, sevenDay, ...} 0~1
+  modal: { tab: 'existing', sessions: [], pickedSession: null, pickedDir: null, forCwd: null },
+  targets: null,      // null = 선택된 한 명에게만, 배열 = 그 이름들에게 한 번에
+}
+
+// 손가락 조작인지 — 안내 문구와 기본 화면 구성이 달라진다
+const TOUCH = matchMedia('(pointer: coarse)').matches
+
+const office = new Office($('#office'), {
+  onPick: name => {
+    state.active = name; office.setActive(name); renderHead(); renderLog()
+    office.walkTo(name, () => enterChat())
+  },
+  // 걸어가다 곁에 서면 그 캐릭터로 자동 전환 (포커스는 엔터로)
+  onApproach: name => {
+    if (state.active === name) { renderMode(); return }
+    state.active = name
+    office.setActive(name)
+    renderHead(); renderLog(); renderMode()
+  },
+  // 빈 좌석을 누르면 그 방의 폴더로 새 캐릭터를 만든다
+  onEmptySeat: cwd => openAddFor(cwd),
+  onSeats: (cwd, n) => send({ type: 'seats', ...(cwd ? { cwd } : {}), seats: n }),
+})
+
+// ── 이동 모드 / 대화 모드 ────────────────────────────────
+// 엔터 하나로 오간다. 빈 입력창에서 엔터를 누르면 다시 이동 모드.
+// preventScroll — 포커스 때문에 사무실이 스크롤돼 잘리는 걸 막는다
+function enterChat() { $('#input').focus({ preventScroll: true }) }
+function leaveChat() { $('#input').blur() }
+/** 지금 몇 명이 같이 보고 있는지 */
+function renderGuestCount() {
+  const n = office.guests.length
+  const el = $('#guests')
+  if (!el) return
+  el.hidden = n === 0
+  el.textContent = `👥 ${n + 1}`
+  el.title = n ? ['나', ...office.guests.map(g => g.name || '손님')].join(', ') : ''
+}
+
+function renderMode() {
+  const chatting = document.activeElement === $('#input')
+  const near = office.near
+  const el = $('#mode')
+  if (!el) return
+  const many = (state.targets ?? []).length
+  if (TOUCH) {                       // 키보드가 없으니 키 안내는 소용없다
+    el.textContent = chatting
+      ? (many > 1 ? `${many}명에게 입력 중` : state.active ? `${state.active} 에게 입력 중` : '입력 중')
+      : (state.active ? `${state.active} 선택됨 — 바닥을 탭하면 이동` : '캐릭터를 탭하면 대화 · 바닥을 탭하면 이동')
+    el.classList.toggle('chatting', chatting)
+    return
+  }
+  el.textContent = chatting
+    ? (many > 1 ? `${many}명에게 입력 중 — 빈 엔터로 이동 · 탭으로 기록창`
+       : state.active ? `${state.active} 에게 입력 중 — 빈 엔터로 이동 · 탭으로 기록창` : '입력 중')
+    : (near ? `${near} 옆 — 엔터로 대화 · 숫자로 다른 캐릭터 · 탭으로 기록창`
+            : '이동 — WASD·화살표 · 스페이스 점프 · 숫자로 캐릭터 · 탭으로 기록창')
+  el.classList.toggle('chatting', chatting)
+}
+
+// ── WebSocket ────────────────────────────────────────────
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}${withToken('/ws')}`)
+  state.ws = ws
+  ws.onopen = () => { $('#conn').textContent = '● 연결됨'; $('#conn').style.color = 'var(--good)' }
+  ws.onclose = e => {
+    if (e.code === 4401) {
+      $('#conn').textContent = '✕ 토큰 오류'; $('#conn').style.color = 'var(--bad)'
+      return   // 재연결해도 소용없다
+    }
+    $('#conn').textContent = '○ 끊김 — 재연결 중'; $('#conn').style.color = 'var(--bad)'
+    setTimeout(connect, 1500)
+  }
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data)
+    if (m.type === 'roster') {
+      state.roster = m.roster; renderRoster(); renderHead(); renderMode()
+      for (const c of m.roster) {
+        if (c.pendingPermission) state.perms.set(c.name, c.pendingPermission)
+        else state.perms.delete(c.name)
+      }
+      showPerm()
+    }
+    else if (m.type === 'replay') {
+      state.logs.clear(); state.tools.clear()
+      for (const [who, evs] of Object.entries(m.logs ?? {})) {
+        for (const ev of evs) replayOne(who, ev)
+      }
+      renderLog()
+    }
+    else if (m.type === 'youAre') { office.setGuests(office.guests, m.id); sendPresence(true) }
+    else if (m.type === 'guests') { office.setGuests(m.guests, null); renderGuestCount() }
+    else if (m.type === 'renamed') { applyRename(m.from, m.to) }
+    else if (m.type === 'seats') { office.setSeats({ def: m.def, byCwd: m.byCwd }) }
+    else if (m.type === 'usage') { state.usage = m.usage; renderUsage(); renderHead() }
+    else if (m.type === 'access') { state.access = m; renderAccess() }
+    else if (m.type === 'event') onEvent(m)
+    else if (m.type === 'error') pushLog(state.active, { type: 'err', text: m.message })
+  }
+}
+const send = m => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(m))
+
+// ── 다른 기기 접속자 ─────────────────────────────────────
+// 내 위치를 알리고, 남들 위치를 받아 그린다. 서버는 중계만 한다.
+let lastPresence = { k: '', say: '', t: 0 }
+function sendPresence(force = false) {
+  const now = Date.now()
+  // 사무실(월드)이 창 크기와 무관하게 고정이라, 월드 좌표를 그대로 보내면 어디서나 같은 자리다
+  const m = office.me
+  const b = office.meBubble
+  const say = b && b.until > now ? b.text : ''
+  const seq = m.jumpSeq ?? 0
+  const x = Math.round(m.x), y = Math.round(m.y)
+  const k = `${x}|${y}|${m.dir}|${seq}`
+  if (!force && k === lastPresence.k && say === lastPresence.say) return
+  if (!force && now - lastPresence.t < 60) return               // 초당 최대 16회
+  lastPresence = { k, say, t: now }
+  send({ type: 'presence', name: myName(), look: myLook(),
+         x, y, dir: m.dir, say, jumpSeq: seq })
+}
+setInterval(() => sendPresence(), 100)
+setInterval(() => sendPresence(true), 8000)   // 가만히 있어도 살아있다고 알린다
+
+// 새로고침·탭 닫기 때 소켓을 바로 닫는다.
+// 안 그러면 브라우저가 늦게 정리해서 내 옛 캐릭터가 남들 화면에 잠시 유령으로 남는다.
+addEventListener('pagehide', () => { try { state.ws?.close() } catch {} })
+
+/** 이름이 바뀌면 이름을 열쇠로 쓰던 것들을 전부 새 이름으로 옮긴다 */
+function applyRename(from, to) {
+  for (const map of [state.logs, state.live, state.perms]) {
+    if (map.has(from)) { map.set(to, map.get(from)); map.delete(from) }
+  }
+  for (const evs of state.logs.values()) for (const e of evs) if (e.who === from) e.who = to
+  if (state.active === from) state.active = to
+  if (state.targets) state.targets = state.targets.map(n => (n === from ? to : n))
+  office.renameChar(from, to)
+  pushLog(to, { type: 'sys', text: `이름이 ${from} → ${to} 로 바뀌었습니다` })
+  renderHead(); renderLog(); renderMode()
+}
+
+// ── 이벤트 → 로그 ─────────────────────────────────────────
+function onEvent(ev) {
+  const who = ev.who
+  switch (ev.kind) {
+    case 'delta': {
+      const cur = (state.live.get(who) ?? '') + ev.text
+      state.live.set(who, cur)
+      if (who === state.active) renderLive(cur)
+      break
+    }
+    case 'text':
+      state.live.delete(who)
+      if (who === state.active) clearLive()
+      pushLog(who, { type: 'ai', text: ev.text, parent: ev.parent })
+      if (!ev.parent) office.bubble(who, ev.text.replace(/\s+/g, ' ').trim())
+      break
+    case 'tool':
+      pushLog(who, { type: 'tool', id: ev.id, name: ev.name, input: ev.input, parent: ev.parent })
+      break
+    case 'toolResult':
+      fillTool(who, ev)
+      break
+    case 'peerMessage':
+      pushLog(who, { type: 'peer', from: ev.from, text: ev.text })
+      office.bubble(who, `← ${ev.from}: ${ev.text}`)
+      break
+    case 'channelMessage':
+      pushLog(who, { type: 'peer', from: `채널:${ev.server ?? '?'}`, text: ev.text })
+      break
+    case 'result':
+      state.live.delete(who)
+      if (who === state.active) { clearLive(); renderHead() }
+      if (ev.isBudgetExceeded) {
+        pushLog(who, { type: 'err', text: `예산 상한 도달 — 캐릭터가 멈췄습니다. 헤더의 예산을 올리거나 다시 깨우세요.` })
+        office.bubble(who, '예산 상한 도달')
+      } else if (ev.isError) {
+        pushLog(who, { type: 'err', text: `턴 실패: ${ev.subtype}` })
+      }
+      break
+    case 'stderr':
+      if (/error|fail|denied/i.test(ev.text)) pushLog(who, { type: 'sys', text: ev.text })
+      break
+    case 'error':
+      pushLog(who, { type: 'err', text: ev.text })
+      break
+    case 'permissionRequest':
+      pushLog(who, { type: 'sys', text: `권한 요청: ${ev.displayName ?? ev.toolName}` })
+      state.perms.set(who, ev)
+      office.bubble(who, `권한 필요: ${ev.displayName ?? ev.toolName}`)
+      showPerm()
+      break
+    case 'permissionResolved':
+      state.perms.delete(who)
+      pushLog(who, { type: 'sys', text: `권한 ${ev.behavior === 'allow' ? '허용' : '거부'}됨` })
+      showPerm()
+      break
+    case 'gateBlocked':
+      pushLog(who, { type: 'sys', text: `게이트 차단: ${ev.reason}` })
+      office.bubble(who, '게이트 차단 — 계속 작업')
+      break
+    case 'gateGaveUp':
+      pushLog(who, { type: 'err', text: `게이트 포기: ${ev.reason}` })
+      office.bubble(who, '미완료로 종료됨')
+      break
+    case 'charStatus':
+      office.bubble(who, ev.text)
+      break
+    case 'charNote':
+      pushLog(who, { type: 'sys', text: `📌 ${ev.text}` })
+      office.bubble(who, ev.text)
+      break
+    case 'usageCapped':
+      pushLog(who, { type: 'err',
+        text: `구독 한도 상한 도달 (${ev.usedPct}% / ${ev.capPct}%) — 캐릭터를 재웠습니다. 상한을 올리거나 다시 깨우세요.` })
+      office.bubble(who, '한도 상한 — 잠듦')
+      break
+    case 'compacted':
+      pushLog(who, { type: 'sys', text: '컨텍스트가 자동 압축됐습니다' })
+      office.bubble(who, '컨텍스트 압축')
+      break
+    case 'retry':
+      pushLog(who, { type: 'sys', text: `API 재시도 ${ev.attempt ?? '?'}/${ev.max ?? '?'} (${ev.error ?? ''})` })
+      break
+    case 'sent':
+      break
+    case 'closed':
+      state.live.delete(who)
+      if (who === state.active) clearLive()
+      break
+  }
+}
+
+/** 서버가 보관한 과거 이벤트를 로그로 되살린다 (렌더는 나중에 한 번) */
+function replayOne(who, ev) {
+  const L = logOf(who)
+  switch (ev.kind) {
+    case 'sent':       L.push({ type: 'me', text: ev.text }); break
+    case 'text':       L.push({ type: 'ai', text: ev.text, parent: ev.parent }); break
+    case 'tool':       L.push({ type: 'tool', id: ev.id, name: ev.name, input: ev.input, parent: ev.parent }); break
+    case 'toolResult': {
+      const t = L.find(x => x.type === 'tool' && x.id === ev.id)
+      if (t) { t.result = ev.text; t.isError = ev.isError }
+      break
+    }
+    case 'peerMessage':    L.push({ type: 'peer', from: ev.from, text: ev.text }); break
+    case 'channelMessage': L.push({ type: 'peer', from: `채널:${ev.server ?? '?'}`, text: ev.text }); break
+    case 'error':          L.push({ type: 'err', text: ev.text }); break
+    case 'permissionRequest':  L.push({ type: 'sys', text: `권한 요청: ${ev.displayName ?? ev.toolName}` }); break
+    case 'permissionResolved': L.push({ type: 'sys', text: `권한 ${ev.behavior === 'allow' ? '허용' : '거부'}됨` }); break
+    case 'gateBlocked':        L.push({ type: 'sys', text: `게이트 차단: ${ev.reason}` }); break
+    case 'gateGaveUp':         L.push({ type: 'err', text: `게이트 포기: ${ev.reason}` }); break
+    case 'charNote':           L.push({ type: 'sys', text: `📌 ${ev.text}` }); break
+    case 'usageCapped':
+      pushLog(who, { type: 'err',
+        text: `구독 한도 상한 도달 (${ev.usedPct}% / ${ev.capPct}%) — 캐릭터를 재웠습니다. 상한을 올리거나 다시 깨우세요.` })
+      office.bubble(who, '한도 상한 — 잠듦')
+      break
+    case 'compacted':          L.push({ type: 'sys', text: '컨텍스트가 자동 압축됐습니다' }); break
+    case 'usageCapped':        L.push({ type: 'err', text: `구독 한도 상한 도달 (${ev.usedPct}% / ${ev.capPct}%)` }); break
+  }
+}
+
+function logOf(name) {
+  if (!state.logs.has(name)) state.logs.set(name, [])
+  return state.logs.get(name)
+}
+function pushLog(name, entry) {
+  if (!name) return
+  logOf(name).push(entry)
+  if (name === state.active) appendEntry(entry)
+}
+
+// ── 로그 렌더 ────────────────────────────────────────────
+function appendEntry(e) {
+  const log = $('#log')
+  let node
+  if (e.type === 'tool') {
+    node = el('details', 'tool')
+    const arg = Object.values(e.input ?? {})[0]
+    const brief = typeof arg === 'string' ? arg.slice(0, 70) : ''
+    node.append(el('summary', null, `${e.parent ? '↳ ' : ''}${e.name}${brief ? '  ' + brief : ''}`))
+    const body = el('div', 'body')
+    const args = el('div'); args.append(el('b', null, '인자 '), document.createTextNode(JSON.stringify(e.input, null, 1)))
+    body.append(args)
+    node.append(body)
+    state.tools.set(e.id, node)
+  } else if (e.type === 'peer') {
+    node = el('div', 'msg peer', `← ${e.from}: ${e.text}`)
+  } else {
+    node = el('div', `msg ${e.type === 'me' ? 'me' : e.type === 'ai' ? 'ai' : e.type === 'err' ? 'err' : 'sys'}`,
+      (e.parent ? '↳ ' : '') + e.text)
+  }
+  const stick = logStick || atBottom(log)
+  log.append(node)
+  if (stick) { logStick = true; toBottom(log) }
+}
+
+function fillTool(who, ev) {
+  const entry = logOf(who).find(x => x.type === 'tool' && x.id === ev.id)
+  if (entry) { entry.result = ev.text; entry.isError = ev.isError }
+  const node = state.tools.get(ev.id)
+  if (!node) return
+  const body = node.querySelector('.body')
+  const r = el('div'); r.style.marginTop = '7px'
+  r.append(el('b', null, ev.isError ? '오류 ' : '결과 '), document.createTextNode((ev.text ?? '').slice(0, 4000)))
+  const log = $('#log')
+  const stick = logStick || atBottom(log)
+  body.append(r)
+  if (stick) { logStick = true; toBottom(log) }
+}
+
+function renderLive(text) {
+  let n = $('#liveBubble')
+  if (!n) { n = el('div', 'msg ai'); n.id = 'liveBubble'; $('#log').append(n) }
+  const log = $('#log')
+  const stick = logStick || atBottom(log)
+  n.textContent = text
+  if (stick) { logStick = true; toBottom(log) }
+}
+const clearLive = () => $('#liveBubble')?.remove()
+
+// ── 기록창 바닥 고정 ─────────────────────────────────────
+// 툴 결과는 appendEntry 가 스크롤한 '뒤에' 채워지고, 창 크기가 바뀌면
+// scrollTop 은 그대로라 바닥에서 밀려난다. 그래서 따로 붙잡아 준다.
+const NEAR_BOTTOM = 60
+let logStick = true
+function atBottom(el) { return el.scrollHeight - el.clientHeight - el.scrollTop <= NEAR_BOTTOM }
+function toBottom(el) { el.scrollTop = el.scrollHeight }
+$('#log').addEventListener('scroll', () => { logStick = atBottom($('#log')) })
+// 접었다 펴거나 창 크기가 바뀌어도 보고 있던 위치를 지킨다
+new ResizeObserver(() => { if (logStick) requestAnimationFrame(() => toBottom($('#log'))) })
+  .observe($('#log'))
+
+function renderLog() {
+  const log = $('#log'); log.innerHTML = ''; state.tools.clear()
+  if (!state.active) return
+  for (const e of logOf(state.active)) {
+    appendEntry(e)
+    if (e.type === 'tool' && e.result != null) fillTool(state.active, { id: e.id, text: e.result, isError: e.isError })
+  }
+  const live = state.live.get(state.active)
+  if (live) renderLive(live)
+  // 툴 결과까지 다 채운 뒤에 내려야 진짜 바닥이다
+  logStick = true
+  requestAnimationFrame(() => toBottom(log))
+}
+
+// ── 로스터 → 오피스 ──────────────────────────────────────
+function renderRoster() {
+  office.setRoster(state.roster)
+  office.setActive(state.active)
+}
+
+function renderHead() {
+  const c = state.roster.find(x => x.name === state.active)
+  const head = $('#chatHead'); head.innerHTML = ''
+  const can = !!c || sendTargets().length > 0
+  $('#input').disabled = !can; $('#send').disabled = !can
+  renderTarget()
+  const many = sendTargets()
+  if (!c) {
+    head.append(el('span', 'muted', many.length
+      ? `${many.length}명에게 보냅니다 — 기록은 캐릭터를 골라야 보입니다`
+      : '캐릭터를 선택하세요'))
+    return
+  }
+
+  head.append(el('strong', null, c.name))
+  head.append(el('span', null, c.state))
+  const short = c.cwd.split('/').filter(Boolean).slice(-2).join('/')
+  const dir = el('span', null, short); dir.title = c.cwd; head.append(dir)
+  if (c.sessionId) head.append(el('span', null, c.sessionId.slice(0, 8)))
+  const pct = c.lastResult?.contextWindow ? (c.lastResult.contextUsed / c.lastResult.contextWindow) * 100 : null
+  if (pct != null) head.append(el('span', null, `ctx ${pct.toFixed(0)}%`))
+  if (c.permissionMode && c.permissionMode !== 'auto') head.append(el('span', null, `🔒${c.permissionMode}`))
+  {
+    const used = (c.usageShare ?? 0) * 100
+    const cap = c.maxUsagePct ?? null
+    const u = el('span', null, cap ? `한도 ${used.toFixed(1)}/${cap}%` : `한도 ${used.toFixed(1)}%`)
+    if (cap && used > cap * 0.8) u.style.color = 'var(--warn)'
+    u.title = '이 캐릭터가 깨어난 뒤 늘어난 구독 사용률 (5시간 창 기준, 근사)'
+    head.append(u)
+  }
+  if (c.queued) head.append(el('span', null, `대기 ${c.queued}`))
+
+  const acts = el('div', 'acts')
+  const bSleep = el('button', 'btn', c.state === 'asleep' ? '깨움' : '재움')
+  bSleep.onclick = () => send({ type: c.state === 'asleep' ? 'wake' : 'sleep', who: c.name })
+  const bName = el('button', 'btn', '이름')
+  bName.title = '다른 세션이 이 캐릭터를 부를 때 쓰는 주소입니다'
+  bName.onclick = async () => {
+    const v = await askText({
+      title: `${c.name} — 이름 바꾸기`,
+      desc: '다른 세션이 부르는 주소이자 세션 제목입니다. 오피스 안에서 겹치면 안 됩니다.\n'
+          + '터미널·데스크톱 앱의 세션 목록에서도 이 이름으로 바뀝니다.\n'
+          + '대화 기록은 그대로 남습니다. 깨어 있으면 잠깐 다시 띄웁니다.',
+      value: c.name,
+    })
+    if (v === null) return
+    const next = v.trim()
+    if (!next || next === c.name) return
+    send({ type: 'rename', who: c.name, name: next })
+  }
+  const bDel = el('button', 'btn', '내보냄')
+  bDel.onclick = async () => {
+    if (!await confirmBox(`${c.name} 내보내기`,
+      '오피스에서만 뺍니다. 세션 파일과 대화 기록은 그대로 남고, 나중에 다시 데려올 수 있습니다.')) return
+    send({ type: 'remove', who: c.name }); state.active = null; renderLog()
+  }
+  const bGate = el('button', 'btn', c.gate?.file || c.gate?.command ? '게이트✓' : '게이트')
+  bGate.title = '완료 조건을 못 채우면 캐릭터가 자리를 뜨지 못하게 합니다'
+  bGate.onclick = async () => {
+    const v = await askText({
+      title: `${c.name} — 완료 게이트`,
+      desc: '작업 폴더 기준 상대경로. 이 파일이 생길 때까지 캐릭터가 자리를 뜨지 못합니다.\n비우면 게이트를 끕니다.  (예: output/final.mp4)',
+      value: c.gate?.file ?? '',
+    })
+    if (v === null) return
+    send({ type: 'gate', who: c.name, gate: v.trim() ? { file: v.trim(), maxRetries: 3 } : null })
+  }
+  const bCap = el('button', 'btn', c.maxUsagePct != null ? `\u{1F6D1}${c.maxUsagePct}%` : '\u{1F6D1}없음')
+  bCap.title = '이 캐릭터가 쓸 수 있는 구독 한도 상한. 넘으면 자동으로 재웁니다.'
+  bCap.onclick = async () => {
+    const v = await askText({
+      title: `${c.name} — 구독 한도 상한`,
+      desc: '이 캐릭터가 한 번 깨어나서 쓸 수 있는 5시간 한도의 비율(%)입니다.\n' +
+            '넘으면 자동으로 재웁니다. 비우면 제한 없음.\n\n' +
+            '예: 10 → 5시간 한도의 10%까지',
+      value: c.maxUsagePct != null ? String(c.maxUsagePct) : '',
+    })
+    if (v === null) return
+    const n = v.trim() === '' ? null : Number(v)
+    if (n !== null && (!Number.isFinite(n) || n <= 0 || n > 100)) return
+    send({ type: 'usageCap', who: c.name, maxUsagePct: n })
+  }
+  acts.append(bCap, bGate, bName, bSleep, bDel); head.append(acts)
+}
+
+// ── 입력 ────────────────────────────────────────────────
+const input = $('#input')
+input.addEventListener('input', () => {
+  input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'
+  updateSlash()
+})
+input.addEventListener('keydown', e => {
+  // 한글·일본어 입력기가 글자를 조합하는 중의 Enter 는 '조합 확정'이지 전송이 아니다.
+  // 이걸 안 막으면 "…있어 쥐" 를 칠 때 조합 확정 Enter 가 먼저 전송되고,
+  // 확정된 마지막 글자만 빈 입력창에 남아 그것만 다시 보내진다.
+  if (e.isComposing || e.keyCode === 229) return
+
+  const menu = $('#slash')
+  if (!menu.hidden) {
+    const items = [...menu.children]
+    const i = items.findIndex(x => x.classList.contains('on'))
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      items[i]?.classList.remove('on')
+      const n = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
+      items[n]?.classList.add('on'); items[n]?.scrollIntoView({ block: 'nearest' })
+      return
+    }
+    if (e.key === 'Tab' || (e.key === 'Enter' && i >= 0)) { e.preventDefault(); pickSlash(items[i]?.textContent); return }
+    if (e.key === 'Escape') { menu.hidden = true; return }
+  }
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    e.stopPropagation()       // 아래 window 핸들러가 곧바로 다시 포커스를 잡지 않도록
+    if (input.value.trim()) doSend()
+    else leaveChat()          // 빈 상태로 엔터 → 다시 움직일 수 있게
+  }
+  if (e.key === 'Escape') { input.blur() }
+})
+input.addEventListener('focus', renderMode)
+input.addEventListener('blur', renderMode)
+
+// ── 단축키 ───────────────────────────────────────────────
+const typingNow = () => {
+  const a = document.activeElement
+  return !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)
+}
+const modalOpen = () => !$('#modal').hidden || !$('#themeModal').hidden
+  || !$('#accessModal').hidden || !$('#permModal').hidden || !$('#askModal')?.hidden
+
+/** 숫자 키로 지목한다. 1~9 그리고 0 은 열 번째 */
+function pickByIndex(n) {
+  const c = state.roster[n - 1]
+  if (!c) return false
+  state.targets = null              // 숫자로 지목하면 한 명만
+  state.active = c.name
+  office.setActive(c.name)
+  renderHead(); renderLog(); renderMode()
+  enterChat()                       // 다가가지 않아도 바로 말을 걸 수 있게
+  return true
+}
+
+window.addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229) return
+  if (modalOpen()) return
+
+  // 탭 — 기록창 접기/펴기. 슬래시 자동완성 중일 때는 그쪽이 먼저다
+  if (e.key === 'Tab' && $('#slash').hidden) {
+    e.preventDefault()
+    $('#toggleChat').click()
+    return
+  }
+
+  if (typingNow()) return           // 아래는 이동 모드에서만
+
+  // 엔터 — 옆에 선 캐릭터와 대화
+  if (e.key === 'Enter') {
+    if (!state.active) return
+    e.preventDefault()
+    enterChat()
+    return
+  }
+
+  // 숫자 — 캐릭터 지목
+  if (/^[0-9]$/.test(e.key)) {
+    const n = e.key === '0' ? 10 : Number(e.key)
+    if (pickByIndex(n)) e.preventDefault()
+  }
+})
+
+function updateSlash() {
+  const menu = $('#slash')
+  const c = state.roster.find(x => x.name === state.active)
+  const v = input.value
+  if (!c || !v.startsWith('/') || v.includes(' ') || !c.slashCommands?.length) { menu.hidden = true; return }
+  const q = v.slice(1).toLowerCase()
+  const hits = c.slashCommands.filter(s => s.toLowerCase().includes(q)).slice(0, 40)
+  if (!hits.length) { menu.hidden = true; return }
+  menu.innerHTML = ''
+  hits.forEach((s, i) => {
+    const d = el('div', i === 0 ? 'on' : '', '/' + s)
+    d.onclick = () => pickSlash('/' + s)
+    menu.append(d)
+  })
+  menu.hidden = false
+}
+function pickSlash(text) {
+  if (!text) return
+  input.value = text + ' '
+  $('#slash').hidden = true
+  input.focus({ preventScroll: true })
+}
+
+// ── 보낼 대상 ────────────────────────────────────────────
+/** 지금 명령이 갈 캐릭터들. 여러 명을 골라두면 한 번에 나간다 */
+function sendTargets() {
+  const live = new Set(state.roster.map(c => c.name))
+  const picked = (state.targets ?? []).filter(n => live.has(n))
+  if (picked.length) return picked
+  return state.active && live.has(state.active) ? [state.active] : []
+}
+
+function renderTarget() {
+  const btn = $('#target')
+  const t = sendTargets()
+  const multi = (state.targets ?? []).length > 1
+  btn.classList.toggle('multi', multi)
+  // 버튼처럼 보이게 — 이름만 있으면 그냥 글자로 보여서 아무도 안 누른다
+  const label = !t.length ? '대상 고르기'
+    : t.length === 1 ? t[0]
+    : t.length === state.roster.length ? `전체 ${t.length}명`
+    : `${t.length}명`
+  btn.innerHTML = ''
+  btn.append(el('span', 'to', '→'), el('span', 'nm', label), el('span', 'caret', '▾'))
+  btn.title = t.length ? `보낼 대상: ${t.join(', ')}\n눌러서 바꾸기` : '눌러서 보낼 캐릭터를 고르세요'
+}
+
+function renderTargetPicker() {
+  const box = $('#targetPicker'); box.innerHTML = ''
+  if (!state.roster.length) { box.append(el('div', 'hint', '캐릭터가 없습니다.')); return }
+  const picked = new Set(state.targets ?? [])
+  const all = picked.size === state.roster.length
+
+  const row = (mark, label, sub, onClick) => {
+    const d = el('div', 'row2')
+    d.append(el('span', 'mark', mark), el('span', null, label))
+    if (sub) d.append(el('span', 'sub', sub))
+    d.onclick = onClick
+    box.append(d)
+  }
+  row(all ? '✓' : '', '전체', `${state.roster.length}명`, () => {
+    state.targets = all ? null : state.roster.map(c => c.name)
+    renderTarget(); renderTargetPicker()
+  })
+  box.append(el('div', 'sep'))
+  state.roster.forEach((c, i) => {
+    const on = picked.size ? picked.has(c.name) : c.name === state.active
+    row(on ? '✓' : '', `${i < 10 ? (i + 1) % 10 + ' ' : ''}${c.name}`, c.state, () => {
+      const next = new Set(picked.size ? picked : (state.active ? [state.active] : []))
+      next.has(c.name) ? next.delete(c.name) : next.add(c.name)
+      if (next.size === 1) {                 // 한 명이면 그냥 그 캐릭터를 선택한 것
+        state.targets = null
+        state.active = [...next][0]
+        office.setActive(state.active)
+        renderHead(); renderLog()
+      } else {
+        state.targets = next.size ? [...next] : null
+      }
+      renderTarget(); renderTargetPicker(); renderMode()
+    })
+  })
+  box.append(el('div', 'sep'), el('div', 'hint', '자는 캐릭터는 명령을 받으면 깨어납니다.'))
+}
+
+$('#target').onclick = e => {
+  e.stopPropagation()
+  const box = $('#targetPicker')
+  box.hidden = !box.hidden
+  if (!box.hidden) renderTargetPicker()
+}
+document.addEventListener('click', e => {
+  const box = $('#targetPicker')
+  if (!box.hidden && !box.contains(e.target) && e.target !== $('#target')) box.hidden = true
+})
+
+function doSend() {
+  const text = input.value.trim()
+  const list = sendTargets()
+  if (!text || !list.length) return
+  input.value = ''; input.style.height = 'auto'; $('#slash').hidden = true
+  $('#targetPicker').hidden = true
+
+  for (const to of list) {
+    pushLog(to, { type: 'me', text })
+    send({ type: 'say', to, text })
+    office.bubble(to, '…')
+  }
+  office.sayMe(list.length > 1 ? `[${list.length}명에게] ${text}` : text)
+  // 한 명일 때만 걸어간다. 여럿이면 전달이 먼저라 연출은 생략
+  if (list.length === 1 && !office.isBeside(list[0])) office.walkTo(list[0])
+  renderLog()
+}
+$('#send').onclick = doSend
+
+// ── 테마 · 캐릭터 외모 ────────────────────────────────────
+const themeModal = $('#themeModal')
+
+const shadeHex = (hex, amt) => {
+  const n = parseInt(hex.slice(1), 16)
+  return '#' + [(n >> 16) & 255, (n >> 8) & 255, n & 255]
+    .map(v => Math.max(0, Math.min(255, v + amt)).toString(16).padStart(2, '0')).join('')
+}
+
+function currentTheme() {
+  try { return localStorage.getItem('po.theme') ?? DEFAULT_THEME } catch { return DEFAULT_THEME }
+}
+function applyTheme(id) {
+  office.setTheme(id)
+  try { localStorage.setItem('po.theme', id) } catch {}
+  renderThemeGrid()
+  if (!$('#tpane-char').hidden) renderLookChips()
+}
+
+/** 테마 카드의 작은 미리보기 */
+function paintThemePreview(cv, t) {
+  const g = cv.getContext('2d')
+  g.imageSmoothingEnabled = false
+  for (let y = 0; y < cv.height / 16; y++)
+    for (let x = 0; x < cv.width / 16; x++) drawFloorTile(g, t, x, y, 16)
+  loadSheet(t.sheet, () => paintThemePreview(cv, t))   // 시트가 늦게 오면 다시 그린다
+  drawSprite(g, t, 'plant', 62, 6, 16, 16)
+  drawSprite(g, t, 'frame', 4, 2, 16, 16)
+
+  // 오피스와 같은 순서 — 몸 → 책상 → 모니터
+  const dx = 22, dy = 30, h0 = t.hues[0]
+  const cx = dx + 11, cy = dy - 18
+  if (!drawSprite(g, t, 'chair', cx, cy + 13, 16, 16))
+    { g.fillStyle = t.chair; g.fillRect(cx + 2, cy + 20, 12, 6) }
+  if (!drawPerson(g, cx, cy + 4, { hair: 'short', skin: 0, hairColor: 0 }, h0)) {
+    g.fillStyle = h0; g.fillRect(cx + 2, cy + 12, 12, 9)
+    g.fillStyle = SKIN_TONES[0]; g.fillRect(cx + 3, cy + 3, 10, 10)
+    drawHair(g, 'short', cx, cy + 2, shadeHex(h0, -55))
+  }
+  if (drawSprite(g, t, 'deskL', dx - 2, dy - 1, 16, 16)) {
+    drawSprite(g, t, 'deskR', dx + 14, dy - 1, 16, 16)
+  } else {
+    g.fillStyle = t.deskEdge; g.fillRect(dx - 2, dy + 10, 32, 4)
+    g.fillStyle = t.desk; g.fillRect(dx - 2, dy, 32, 12)
+    g.fillStyle = t.deskTop; g.fillRect(dx - 2, dy, 32, 3)
+  }
+  g.fillStyle = t.monitor; g.fillRect(dx, dy - 10, 12, 11)
+  g.fillStyle = t.screenOn; g.fillRect(dx + 1, dy - 9, 10, 8)
+
+  // 아래 줄에 머리 모양 견본
+  t.hues.slice(1, 4).forEach((h, i) => {
+    const x = 10 + i * 21, y = 58
+    const look = { hair: ['long', 'cap', 'spiky'][i], skin: i + 1, hairColor: [2, 0, 3][i] }
+    if (drawPerson(g, x, y + 4, look, h)) return
+    g.fillStyle = h; g.fillRect(x + 2, y + 12, 12, 9)
+    g.fillStyle = SKIN_TONES[0]; g.fillRect(x + 3, y + 3, 10, 10)
+    drawHair(g, look.hair, x, y + 2, shadeHex(h, -55))
+  })
+}
+
+function renderThemeGrid() {
+  const grid = $('#themeGrid'); grid.innerHTML = ''
+  const cur = currentTheme()
+  for (const [id, t] of Object.entries(THEMES)) {
+    const card = el('div', 'themecard' + (id === cur ? ' on' : ''))
+    const cv = document.createElement('canvas'); cv.width = 80; cv.height = 88
+    card.append(cv)
+    const nm = el('div', 'nm'); nm.append(el('span', null, t.name))
+    if (id === cur) nm.append(el('span', 'tick', '✓'))
+    card.append(nm)
+    card.onclick = () => applyTheme(id)
+    grid.append(card)
+    paintThemePreview(cv, t)
+  }
+}
+
+// 캐릭터 외모
+const ME = '나'          // 외모 목록에서 내 캐릭터를 가리키는 이름
+const MY_DEFAULT = { hair: 'cap', skin: 0, hairColor: 3, hue: '#4f4f4f' }
+
+/** 이 기기에서 쓰는 이름. 다른 접속자 화면에 이 이름으로 뜬다 */
+function myName() {
+  try { return localStorage.getItem('po.meName') || '' } catch { return '' }
+}
+function saveMyName(v) {
+  try { localStorage.setItem('po.meName', v) } catch {}
+  sendPresence(true)
+  renderTarget()
+}
+
+/** 내 캐릭터 외모는 세션이 아니라 이 브라우저에 저장한다 */
+function myLook() {
+  try { return { ...MY_DEFAULT, ...JSON.parse(localStorage.getItem('po.me') || '{}') } }
+  catch { return { ...MY_DEFAULT } }
+}
+function saveMyLook(v) {
+  try { localStorage.setItem('po.me', JSON.stringify(v)) } catch {}
+  office.setMyLook(v)
+}
+office.setMyLook(myLook())
+
+let lookDraft = { hair: 'short', skin: 0, hairColor: 0, hue: null }
+let lookTarget = null
+
+function openLookTab() {
+  const sel = $('#lookWho'); sel.innerHTML = ''
+  sel.append(new Option('나 (대표님)', ME))
+  for (const c of state.roster) sel.append(new Option(c.name, c.name))
+  const known = n => n === ME || state.roster.some(c => c.name === n)
+  sel.value = known(lookTarget) ? lookTarget : (state.active ?? ME)
+  loadLook()
+}
+function loadLook() {
+  lookTarget = $('#lookWho').value
+  $('#meNameField').hidden = lookTarget !== ME
+  if (lookTarget === ME) {
+    $('#meName').value = myName()
+    lookDraft = myLook(); renderLookChips(); return
+  }
+  const c = state.roster.find(x => x.name === lookTarget)
+  lookDraft = { hair: 'short', skin: 0, hairColor: 0, hue: null, ...(c?.look ?? {}) }
+  renderLookChips()
+}
+
+function renderLookChips() {
+  const t = THEMES[currentTheme()] ?? THEMES[DEFAULT_THEME]
+  const hair = $('#hairChips'); hair.innerHTML = ''
+  for (const h of HAIR) {
+    const b = el('button', lookDraft.hair === h.id ? 'on' : '', h.name)
+    b.onclick = () => { lookDraft.hair = h.id; renderLookChips(); saveLook() }
+    hair.append(b)
+  }
+  const skin = $('#skinChips'); skin.innerHTML = ''
+  CHAR_SKINS.forEach((sk, i) => {
+    const b = el('button', 'sw' + (lookDraft.skin === i ? ' on' : ''))
+    b.style.background = sk.swatch; b.title = `피부 ${i + 1}`
+    b.onclick = () => { lookDraft.skin = i; renderLookChips(); saveLook() }
+    skin.append(b)
+  })
+  const hc = $('#hairColorChips'); hc.innerHTML = ''
+  CHAR_HAIR_COLORS.forEach((col, i) => {
+    const b = el('button', 'sw' + (lookDraft.hairColor === i ? ' on' : ''))
+    b.style.background = col.swatch; b.title = col.name
+    b.onclick = () => { lookDraft.hairColor = i; renderLookChips(); saveLook() }
+    hc.append(b)
+  })
+  const hue = $('#hueChips'); hue.innerHTML = ''
+  if (lookTarget !== ME) {
+    const auto = el('button', lookDraft.hue == null ? 'on' : '', '방 색')
+    auto.onclick = () => { lookDraft.hue = null; renderLookChips(); saveLook() }
+    hue.append(auto)
+  }
+  for (const o of CHAR_OUTFITS) {
+    const b = el('button', 'sw' + (lookDraft.hue === o.swatch ? ' on' : ''))
+    b.style.background = o.swatch; b.title = o.name
+    b.onclick = () => { lookDraft.hue = o.swatch; renderLookChips(); saveLook() }
+    hue.append(b)
+  }
+  paintLookPreview()
+}
+
+function paintLookPreview() {
+  const cv = $('#lookPreview'), g = cv.getContext('2d')
+  const t = THEMES[currentTheme()] ?? THEMES[DEFAULT_THEME]
+  g.imageSmoothingEnabled = false
+  g.clearRect(0, 0, cv.width, cv.height)
+  for (let y = 0; y < cv.height / 16; y++)
+    for (let x = 0; x < cv.width / 16; x++) drawFloorTile(g, t, x, y, 16)
+  loadSheet(CHAR_SHEET, () => paintLookPreview())
+  const hue = lookDraft.hue ?? t.hues[0]
+  const x = 16, y = 16
+  if (!drawSprite(g, t, 'chair', x, y + 13, 16, 16)) { g.fillStyle = t.chair; g.fillRect(x + 2, y + 20, 12, 6) }
+  if (drawPerson(g, x, y + 4, lookDraft, hue)) return
+  g.fillStyle = hue; g.fillRect(x + 2, y + 12, 12, 9)
+  g.fillRect(x, y + 14, 3, 5); g.fillRect(x + 13, y + 14, 3, 5)
+  const tone = SKIN_TONES[lookDraft.skin % SKIN_TONES.length]
+  g.fillStyle = tone; g.fillRect(x + 3, y + 3, 10, 10)
+  g.fillStyle = shadeHex(tone, -30); g.fillRect(x + 3, y + 11, 10, 2)
+  drawHair(g, lookDraft.hair, x, y + 2, shadeHex(hue, -55))
+}
+
+$('#meName').addEventListener('input', e => saveMyName(e.target.value.trim()))
+
+const saveLook = () => {
+  if (!lookTarget) return
+  if (lookTarget === ME) { saveMyLook({ ...lookDraft }); sendPresence(true) }
+  else send({ type: 'look', who: lookTarget, look: { ...lookDraft } })
+}
+
+$('#themeBtn').onclick = () => { themeModal.hidden = false; renderThemeGrid(); openLookTab() }
+$('#closeTheme').onclick = $('#doneTheme').onclick = () => { themeModal.hidden = true }
+themeModal.onclick = e => { if (e.target === themeModal) themeModal.hidden = true }
+$('#lookWho').onchange = loadLook
+document.querySelectorAll('.tab[data-ttab]').forEach(tb => tb.onclick = () => {
+  document.querySelectorAll('.tab[data-ttab]').forEach(x => x.classList.toggle('on', x === tb))
+  $('#tpane-office').hidden = tb.dataset.ttab !== 'office'
+  $('#tpane-char').hidden = tb.dataset.ttab !== 'char'
+  if (tb.dataset.ttab === 'char') openLookTab()
+})
+
+// ── 범용 입력 다이얼로그 (prompt/confirm 대체) ─────────────
+function askText({ title, desc, value = '' }) {
+  return new Promise(resolve => {
+    const box = $('#askModal')
+    $('#askTitle').textContent = title
+    $('#askDesc').textContent = desc ?? ''
+    $('#askDesc').hidden = !desc
+    const inp = $('#askInput')
+    inp.value = value
+    box.hidden = false
+    inp.focus(); inp.select()
+
+    const done = v => {
+      box.hidden = true
+      inp.onkeydown = null; $('#askOk').onclick = null; $('#askCancel').onclick = null
+      resolve(v)
+    }
+    $('#askOk').onclick = () => done(inp.value)
+    $('#askCancel').onclick = () => done(null)
+    inp.onkeydown = e => {
+      if (e.key === 'Enter') { e.preventDefault(); done(inp.value) }
+      if (e.key === 'Escape') { e.preventDefault(); done(null) }
+    }
+  })
+}
+
+async function confirmBox(title, desc) {
+  const v = await askText({ title, desc: desc + '\n\n계속하려면 아래에 "예" 를 입력하세요.', value: '' })
+  return v !== null && v.trim() === '예'
+}
+
+// ── 접속 허용 패널 ────────────────────────────────────────
+function renderUsage() {
+  const u = state.usage
+  const box = $('#usageBar')
+  if (!box) return
+  if (!u || u.fiveHour == null) { box.textContent = ''; box.title = ''; return }
+  const h5 = (u.fiveHour * 100).toFixed(0), d7 = (u.sevenDay * 100).toFixed(0)
+  box.textContent = `구독 ${h5}% · 주간 ${d7}%`
+  box.style.color = u.fiveHour > 0.8 ? 'var(--bad)' : u.fiveHour > 0.6 ? 'var(--warn)' : 'var(--faint)'
+  const reset = u.fiveHourResetsAt ? new Date(u.fiveHourResetsAt * 1000) : null
+  box.title = reset
+    ? `5시간 한도 ${h5}% · ${reset.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} 초기화\n주간 한도 ${d7}%`
+    : `5시간 ${h5}% · 주간 ${d7}%`
+}
+
+function renderAccess() {
+  const a = state.access
+  const btn = $('#accessBtn')
+  if (!a) return
+  btn.textContent = a.lanEnabled ? '\u{1F513} 공유 중' : '\u{1F512} 나만'
+  btn.classList.toggle('on', a.lanEnabled)
+  $('#lanToggle').checked = a.lanEnabled
+  $('#lanWarn').hidden = !a.lanEnabled
+  $('#lanInfo').hidden = !a.lanEnabled
+  $('#tokenView').textContent = a.token ?? ''
+  const urls = $('#lanUrls'); urls.innerHTML = ''
+  for (const ip of a.addresses ?? []) {
+    // 암호까지 붙은 전체 주소여야 한다. IP 만 치면 못 들어온다
+    const full = `http://${ip}:${a.port}/?t=${a.token}`
+    const row = el('div', 'urlrow')
+    row.append(el('code', null, full))
+    const copy = el('button', 'btn tiny', '복사')
+    copy.onclick = async () => {
+      try { await navigator.clipboard.writeText(full); copy.textContent = '복사됨' }
+      catch {
+        const t = document.createElement('textarea')
+        t.value = full; document.body.append(t); t.select()
+        try { document.execCommand('copy'); copy.textContent = '복사됨' } catch { copy.textContent = '실패' }
+        t.remove()
+      }
+      setTimeout(() => { copy.textContent = '복사' }, 1400)
+    }
+    row.append(copy)
+    urls.append(row)
+  }
+  if (!(a.addresses ?? []).length) urls.append(el('span', 'muted', '네트워크 주소를 찾지 못했습니다'))
+}
+$('#accessBtn').onclick = () => { $('#accessModal').hidden = false; renderAccess() }
+$('#closeAccess').onclick = $('#doneAccess').onclick = () => { $('#accessModal').hidden = true }
+$('#accessModal').onclick = e => { if (e.target === $('#accessModal')) $('#accessModal').hidden = true }
+$('#lanToggle').onchange = async e => {
+  if (e.target.checked) {
+    const ok = await confirmBox('외부 접속 허용',
+      '같은 와이파이의 다른 기기에서 접속할 수 있게 합니다.\n' +
+      '주소와 암호를 아는 사람은 이 컴퓨터의 셸과 파일에 접근할 수 있습니다.\n' +
+      '집이나 개인 네트워크에서만 켜세요.')
+    if (!ok) { e.target.checked = false; return }
+  }
+  send({ type: 'access', lanEnabled: e.target.checked })
+}
+$('#regenToken').onclick = async () => {
+  if (!await confirmBox('새 암호 발급', '기존 주소로 접속 중인 기기는 끊깁니다.')) return
+  send({ type: 'regenToken' })
+}
+
+// ── 권한 다이얼로그 ──────────────────────────────────────
+function showPerm() {
+  const box = $('#permModal')
+  const entry = [...state.perms.entries()][0]
+  if (!entry) { box.hidden = true; return }
+  const [who, r] = entry
+  $('#permWho').textContent = who
+  $('#permTool').textContent = r.displayName ?? r.toolName
+  $('#permDesc').textContent = r.description ?? ''
+  $('#permDescRow').hidden = !r.description
+  $('#permPath').textContent = r.blockedPath ?? ''
+  $('#permPathRow').hidden = !r.blockedPath
+  const first = Object.values(r.input ?? {})[0]
+  $('#permInput').textContent = typeof first === 'string' ? first : JSON.stringify(r.input, null, 1)
+  $('#permErr').textContent = state.perms.size > 1 ? `대기 중인 요청 ${state.perms.size}건` : ''
+  box.hidden = false
+  $('#permAllow').focus()
+}
+function answerPerm(behavior) {
+  const entry = [...state.perms.entries()][0]
+  if (!entry) return
+  const [who, r] = entry
+  send({ type: 'permission', who, requestId: r.requestId, behavior,
+         message: behavior === 'deny' ? '오피스에서 거부했습니다.' : undefined })
+  state.perms.delete(who)
+  showPerm()
+}
+$('#permAllow').onclick = () => answerPerm('allow')
+$('#permDeny').onclick = () => answerPerm('deny')
+document.addEventListener('keydown', e => {
+  if ($('#permModal').hidden) return
+  if (e.key === 'Enter') { e.preventDefault(); answerPerm('allow') }
+  if (e.key === 'Escape') { e.preventDefault(); answerPerm('deny') }
+})
+
+// ── 캐릭터 추가 모달 ──────────────────────────────────────
+const modal = $('#modal')
+$('#addBtn').onclick = () => openAddFor(null)
+
+/**
+ * 캐릭터 추가 창을 연다. cwd 를 주면 그 폴더의 방에 앉히는 흐름 —
+ * '새로 만들기' 탭이 그 폴더로 이미 잡힌 채 열린다.
+ */
+function openAddFor(cwd) {
+  modal.hidden = false
+  resetModal()
+  state.modal.forCwd = cwd ?? null       // 어느 방의 빈 자리를 눌렀는지
+  loadSessions(); loadRecent()
+  if (cwd) {
+    setTab('new')
+    pickDir(cwd)
+    browse(cwd)
+    $('#charName').focus()
+  } else {
+    setTab('existing')
+    browse(null)
+  }
+}
+$('#closeModal').onclick = () => { modal.hidden = true; resetModal() }
+modal.onclick = e => { if (e.target === modal) { modal.hidden = true; resetModal() } }
+
+document.querySelectorAll('.tab[data-tab]').forEach(t => t.onclick = () => setTab(t.dataset.tab))
+function setTab(tab) {
+  state.modal.tab = tab
+  document.querySelectorAll('.tab[data-tab]').forEach(t => t.classList.toggle('on', t.dataset.tab === tab))
+  $('#pane-existing').hidden = tab !== 'existing'
+  $('#pane-new').hidden = tab !== 'new'
+  validate()
+}
+function resetModal() {
+  state.modal.pickedSession = null; state.modal.pickedDir = null; state.modal.forCwd = null
+  $('#charName').value = ''; $('#modalErr').textContent = ''; $('#modalNote').textContent = ''
+}
+
+async function loadSessions() {
+  const rows = $('#sessionRows')
+  rows.innerHTML = '<p class="muted pad">불러오는 중…</p>'
+  const list = await (await fetch(withToken('/api/sessions'))).json()
+  state.modal.sessions = list
+  drawSessions()
+}
+$('#sessionSearch').addEventListener('input', drawSessions)
+
+/**
+ * 캐릭터 이름은 그대로 --name 이 되고, Claude Code 는 그 값으로 세션 제목을 덮어쓴다.
+ * 기존 세션을 데려올 때 이름이 다르면 미리 알려준다.
+ */
+function renameNotice(name) {
+  const note = $('#modalNote')
+  const msgs = []
+
+  // 방은 폴더가 정한다. 누른 자리와 다른 폴더를 고르면 다른 방으로 간다
+  const pickedCwd = state.modal.tab === 'existing'
+    ? state.modal.pickedSession?.cwd : state.modal.pickedDir
+  const want = state.modal.forCwd
+  if (want && pickedCwd && pickedCwd !== want) {
+    const base = p => p.split('/').filter(Boolean).pop()
+    msgs.push(`방은 폴더로 나뉩니다. 이 캐릭터는 "${base(want)}" 가 아니라 "${base(pickedCwd)}" 방에 앉습니다.`)
+  }
+
+  const s = state.modal.tab === 'existing' ? state.modal.pickedSession : null
+  const cur = s?.agentName ?? s?.title
+  if (s && name && cur && name !== cur) {
+    msgs.push(`이 세션의 이름이 "${cur}" → "${name}" 으로 바뀝니다.`)
+  }
+  note.textContent = msgs.join('  ')
+}
+
+/** 얼마 전인지 짧게 */
+function ago(ms) {
+  const m = Math.max(0, (Date.now() - ms) / 60000)
+  if (m < 60) return `${Math.round(m)}분 전`
+  if (m < 60 * 24) return `${Math.round(m / 60)}시간 전`
+  const d = Math.round(m / 60 / 24)
+  return d < 30 ? `${d}일 전` : `${Math.round(d / 30)}달 전`
+}
+
+/** 세션명·주소·폴더·세션 ID·프롬프트 어디에 걸려도 찾아지게 한다 */
+function sessionHaystack(s) {
+  return [s.title, s.agentName, s.cwd, s.sessionId, s.preview]
+    .filter(Boolean).join(' ').toLowerCase()
+}
+
+function drawSessions() {
+  const raw = $('#sessionSearch').value.trim().toLowerCase()
+  const terms = raw.split(/\s+/).filter(Boolean)
+  const rows = $('#sessionRows'); rows.innerHTML = ''
+  const inRoster = new Set(state.roster.map(c => c.sessionId).filter(Boolean))
+  const all = state.modal.sessions.filter(s => !inRoster.has(s.sessionId))
+  const hit = all.filter(s => {
+    if (!terms.length) return true
+    const hay = sessionHaystack(s)
+    return terms.every(t => hay.includes(t))     // 여러 낱말은 모두 포함
+  })
+  // 이름이 붙은 세션을 위로 — 이름 없는 건 첫 프롬프트라 고르기 어렵다
+  hit.sort((a, b) => (b.named - a.named) || (b.mtime - a.mtime))
+  const list = hit.slice(0, 200)
+
+  if (!list.length) {
+    rows.append(el('p', 'muted pad', `'${raw}' 에 맞는 세션이 없습니다. (전체 ${all.length}개)`))
+    return
+  }
+  for (const s of list) {
+    const r = el('div', 'row' + (state.modal.pickedSession?.sessionId === s.sessionId ? ' on' : ''))
+    const t = el('span', 't')
+    t.append(el('span', 'nm', s.title))
+    if (s.agentName) t.append(el('span', 'addr', s.agentName))   // 다른 세션이 부르는 주소
+    if (!s.named && s.preview) t.title = s.preview
+    r.append(t)
+    r.append(el('span', 'p', (s.cwd ?? '경로 불명').replace(/^\/Users\/[^/]+/, '~')))
+    r.append(el('span', 'd', ago(s.mtime)))     // 제목이 겹칠 때 구분이 된다
+    r.append(el('span', 's' + (s.isLive ? ' live' : ''), s.isLive ? '● 열림' : `${s.sizeKB}KB`))
+    r.title = `${s.title}\n${s.cwd ?? ''}\n${s.sessionId}\n${new Date(s.mtime).toLocaleString()}`
+    r.onclick = () => {
+      if (!s.cwd) { $('#modalErr').textContent = '이 세션은 폴더를 알 수 없어 데려올 수 없습니다.'; return }
+      state.modal.pickedSession = s
+      // 자르면 안 된다 — 이 값이 그대로 --name 이 되어 세션명을 덮어쓴다
+      if (!$('#charName').value) $('#charName').value = s.agentName ?? s.title
+      drawSessions(); validate()
+    }
+    rows.append(r)
+  }
+  if (hit.length > list.length) {
+    rows.append(el('p', 'muted pad', `${hit.length - list.length}개 더 있습니다. 검색으로 좁혀보세요.`))
+  }
+}
+
+async function loadRecent() {
+  const box = $('#recent'); box.innerHTML = ''
+  const list = await (await fetch(withToken('/api/recent'))).json()
+  for (const f of list.slice(0, 10)) {
+    const b = el('button', null, f.path.replace(/^\/Users\/[^/]+/, '~'))
+    b.title = `${f.path}  (세션 ${f.sessionCount}개)`
+    b.onclick = () => { pickDir(f.path); browse(f.path) }
+    box.append(b)
+  }
+}
+
+async function browse(path) {
+  const url = withToken('/api/browse' + (path ? `?path=${encodeURIComponent(path)}` : ''))
+  const d = await (await fetch(url)).json()
+  $('#curPath').textContent = d.path.replace(/^\/Users\/[^/]+/, '~')
+  if (!state.modal.pickedDir) pickDir(d.path)
+  else $('#curPath').textContent = state.modal.pickedDir.replace(/^\/Users\/[^/]+/, '~')
+  const rows = $('#dirRows'); rows.innerHTML = ''
+  if (d.parent) {
+    const up = el('div', 'row'); up.append(el('span', 't', '‹ 상위 폴더'))
+    up.onclick = () => browse(d.parent); rows.append(up)
+  }
+  for (const e of d.entries) {
+    const r = el('div', 'row')
+    r.append(el('span', 't', e.name))
+    if (e.hasClaudeDir) r.append(el('span', 's live', '.claude'))
+    r.onclick = () => { pickDir(e.path); browse(e.path) }
+    rows.append(r)
+  }
+}
+function pickDir(p) { state.modal.pickedDir = p; $('#curPath').textContent = p.replace(/^\/Users\/[^/]+/, '~'); validate() }
+
+$('#charName').addEventListener('input', validate)
+function validate() {
+  const name = $('#charName').value.trim()
+  const dup = state.roster.some(c => c.name === name)
+  renameNotice(name)
+  const ok = name && !dup &&
+    (state.modal.tab === 'existing' ? !!state.modal.pickedSession : !!state.modal.pickedDir)
+  $('#modalErr').textContent = dup ? '이미 있는 이름입니다.' : ''
+  $('#confirmAdd').disabled = !ok
+}
+
+$('#confirmAdd').onclick = () => {
+  const name = $('#charName').value.trim()
+  const model = $('#charModel').value || undefined
+  const effort = $('#charEffort').value || undefined
+  const permissionMode = $('#charPerm').value || 'auto'
+  if (state.modal.tab === 'existing') {
+    const s = state.modal.pickedSession
+    send({ type: 'addExisting', name, sessionId: s.sessionId, cwd: s.cwd, model, effort, permissionMode })
+  } else {
+    send({ type: 'addNew', name, cwd: state.modal.pickedDir, model, effort, permissionMode })
+  }
+  modal.hidden = true; resetModal()
+  setTimeout(() => { state.active = name; renderRoster(); renderHead(); renderLog() }, 200)
+}
+
+// ── 기록창 접기 ──────────────────────────────────────────
+const layout = document.querySelector('.layout')
+const btnFold = $('#toggleChat')
+function setFold(on) {
+  layout.classList.toggle('folded', on)
+  btnFold.textContent = on ? '기록 ◂' : '기록 ▸'
+  try { localStorage.setItem('po.folded', on ? '1' : '0') } catch {}
+  // 캔버스가 넓어지므로 다시 맞춘다
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 220)
+}
+btnFold.onclick = () => setFold(!layout.classList.contains('folded'))
+// 좁은 화면은 기록창이 절반을 먹는다. 기본은 접고 시작하고, 선택은 기억한다
+try {
+  const saved = localStorage.getItem('po.folded')
+  if (saved === '1' || (saved === null && innerWidth < 700)) setFold(true)
+} catch {}
+office.setTheme(currentTheme())
+window.__office = office   // 진단·디버깅용 핸들
+renderMode()
+// 근처 캐릭터에서 멀어질 때도 안내를 갱신한다
+setInterval(renderMode, 400)
+
+connect()

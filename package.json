@@ -1,0 +1,23 @@
+{
+  "name": "pixel-office",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Claude Code 세션을 캐릭터로 다루는 로컬 오피스 UI",
+  "scripts": {
+    "start": "node src/server.js",
+    "char": "node src/character.js",
+    "test": "node --test test/protocol.test.js test/args.test.js test/server.test.js test/logs-access.test.js",
+    "start:lan": "HOST=0.0.0.0 node src/server.js",
+    "test:e2e": "PO_E2E=1 node --test --test-timeout=300000 test/e2e.test.js",
+    "test:all": "npm test && npm run test:e2e",
+    "start:dev": "PO_DEV=1 node src/server.js",
+    "doctor": "node src/doctor.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

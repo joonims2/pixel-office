@@ -1,0 +1,396 @@
+// 브라우저에서 붙여넣어 돌리는 UI 자가진단. 실제 세션은 띄우지 않는다.
+// 반환값은 { pass, fail, results[] }.
+window.__uiProbe = async function () {
+  const results = []
+  const $ = s => document.querySelector(s)
+  const wait = ms => new Promise(r => setTimeout(r, ms))
+  const ok = (name, cond, detail = '') => results.push({ name, ok: !!cond, detail: cond ? '' : detail })
+  const errs = []
+  let errMark = 0
+  const newErrs = () => { const s = errs.slice(errMark); errMark = errs.length; return s }
+  const onErr = e => errs.push(e.message || String(e.error))
+  addEventListener('error', onErr)
+
+  const cv = $('#office')
+  const pane = cv.parentElement
+
+  // ── 반응형 ────────────────────────────────────────────
+  // 헤더 높이를 픽셀로 짐작하던 시절, 페이지가 몇 px 넘쳐서
+  // 포커스 한 번에 화면이 밀리고 사무실 위가 잘렸다
+  const doc = document.documentElement
+  ok('페이지 자체가 넘치지 않는다',
+     doc.scrollHeight <= doc.clientHeight + 1,
+     `scrollHeight=${doc.scrollHeight} clientHeight=${doc.clientHeight}`)
+
+  ok('캔버스가 컨테이너를 넘지 않는다',
+     pane.scrollWidth <= pane.clientWidth + 1 && pane.scrollHeight <= pane.clientHeight + 1,
+     `scroll=${pane.scrollWidth}x${pane.scrollHeight} client=${pane.clientWidth}x${pane.clientHeight}`)
+  ok('CSS 크기와 백킹스토어 비율이 정수 배(dpr)다',
+     Math.abs(cv.width / parseFloat(cv.style.width) - cv.height / parseFloat(cv.style.height)) < 0.01,
+     `${cv.width}/${cv.style.width} vs ${cv.height}/${cv.style.height}`)
+
+  // 기록창을 접었다 펴도 넘치지 않는가
+  const fold = $('#toggleChat')
+  const was = fold.textContent
+  fold.click(); await wait(500)
+  ok('기록창을 접어도 안 넘친다',
+     pane.scrollWidth <= pane.clientWidth + 1 && pane.scrollHeight <= pane.clientHeight + 1)
+  fold.click(); await wait(500)
+  ok('기록창을 펴도 안 넘친다',
+     pane.scrollWidth <= pane.clientWidth + 1 && pane.scrollHeight <= pane.clientHeight + 1)
+  if (fold.textContent !== was) { fold.click(); await wait(300) }
+
+  // ── 기록창 ────────────────────────────────────────────
+  {
+    const log = $('#log')
+    if (log.children.length) {
+      const bottomStuck = () => Math.abs(log.scrollHeight - log.clientHeight - log.scrollTop) < 4
+      const lastVisible = () => {
+        const l = log.lastElementChild
+        return !l || Math.round(l.getBoundingClientRect().bottom) <= Math.round(log.getBoundingClientRect().bottom) + 1
+      }
+      ok('기록창이 맨 아래에 붙어 있다', bottomStuck())
+      ok('마지막 메시지가 잘리지 않는다', lastVisible())
+      const t = $('#toggleChat')
+      t.click(); await wait(600); t.click(); await wait(900)
+      ok('접었다 펴도 맨 아래를 지킨다', bottomStuck() && lastVisible())
+    } else {
+      results.push({ name: '기록창 검사 (대화 없음)', ok: true, detail: 'skip' })
+    }
+  }
+
+  // ── 테마 ──────────────────────────────────────────────
+  const { THEMES } = await import('/themes.js')
+  $('#themeBtn').click(); await wait(300)
+  const cards = [...document.querySelectorAll('#themeGrid .themecard')]
+  ok('테마 카드 수가 테마 수와 같다', cards.length === Object.keys(THEMES).length,
+     `${cards.length} vs ${Object.keys(THEMES).length}`)
+  const blank = []
+  for (const c of cards) {
+    c.click(); await wait(120)
+    const k = c.querySelector('canvas')
+    const d = k.getContext('2d').getImageData(0, 0, k.width, k.height).data
+    const set = new Set()
+    for (let p = 0; p < d.length; p += 4) set.add(d[p] + ',' + d[p + 1] + ',' + d[p + 2])
+    if (set.size < 6) blank.push(c.querySelector('.nm')?.textContent.trim())
+  }
+  ok('모든 테마 카드가 그려진다', blank.length === 0, `비어 보이는 카드: ${blank.join(', ')}`)
+
+  // ── 외모 ──────────────────────────────────────────────
+  ;[...document.querySelectorAll('[data-ttab]')].find(t => /캐릭터/.test(t.textContent))?.click()
+  await wait(250)
+  const sel = $('#lookWho')
+  ok('외모 목록 맨 위가 나다', sel.options[0]?.value === '나', sel.options[0]?.value)
+  sel.value = '나'; sel.dispatchEvent(new Event('change', { bubbles: true })); await wait(200)
+  ok('나에게는 방 색 항목이 없다',
+     ![...document.querySelectorAll('#hueChips button')].some(b => /방 색/.test(b.textContent)))
+  const chipGroups = ['#hairChips', '#skinChips', '#hairColorChips', '#hueChips']
+  for (const g of chipGroups) ok(`${g} 에 선택지가 있다`, document.querySelectorAll(g + ' button').length > 0)
+  // 모든 선택지를 눌러본다
+  let clicks = 0
+  for (const g of chipGroups) {
+    for (const b of [...document.querySelectorAll(g + ' button')]) { b.click(); clicks++; await wait(30) }
+  }
+  { const e = newErrs(); ok('외모 선택지를 전부 눌러도 에러가 없다', e.length === 0, e.join(' / ')) }
+  ok('내 외모가 브라우저에 저장된다', !!localStorage.getItem('po.me'))
+  $('#doneTheme').click(); await wait(200)
+
+  // ── 좌석 / 방 ─────────────────────────────────────────
+  const O = window.__office
+  // 논리 좌표 → 화면 좌표. 캔버스를 CSS 로 줄여 그리므로 비율로 환산한다
+  const toPage = (x, y) => {
+    const b = cv.getBoundingClientRect()
+    const k = b.width / (cv.width / O.scale)
+    const cam = O.layout.cam
+    return { x: b.left + (x + cam.x) * k, y: b.top + (y + cam.y) * k }
+  }
+  const clickAt = (x, y) => {
+    const p = toPage(x, y)
+    cv.dispatchEvent(new MouseEvent('click', { clientX: p.x, clientY: p.y, bubbles: true }))
+  }
+
+  const folders = new Set(O.roster.map(c => c.cwd))
+  // 폴더 방이 4개가 안 되면 빈 방으로 채운다
+  const expect = Math.max(folders.size, 4) + 1
+  ok('방 수 = max(폴더 수, 4) + 대표님실',
+     O.layout.boxes.length === expect,
+     `${O.layout.boxes.length} vs ${expect}`)
+  ok('폴더가 있는 방은 전부 그려진다',
+     [...folders].every(c => O.layout.boxes.some(b => b.room?.cwd === c)))
+  ok('대표님실이 정확히 하나 있다',
+     O.layout.boxes.filter(b => b.kind === 'boss').length === 1)
+  const staff = O.layout.boxes.filter(b => b.kind === 'staff')
+  ok('직원실이 최소 4개는 보인다', staff.length >= 4, `${staff.length}개`)
+  for (const b of staff) {
+    if (!b.room.cwd) {   // 아직 아무도 없는 빈 방
+      ok(`빈 방에 좌석이 있다 (${b.room.label})`, b.room.seats >= 1)
+      continue
+    }
+    const base = b.room.cwd.split('/').filter(Boolean).pop()
+    ok(`방 이름이 폴더명이다 (${base})`, b.room.label.endsWith(base), b.room.label)
+    ok(`${base} 방 좌석이 인원보다 적지 않다`, b.room.seats >= b.room.chars.length)
+  }
+
+  // 좌석 수 +/-
+  const room0 = O.layout.boxes.find(b => b.kind === 'staff' && b.room.cwd)?.room
+  if (room0) {
+    const before = room0.seats
+    const plus = O.buttons.find(b => b.key === room0.key && b.delta === +1)
+    ok('좌석 + 버튼이 있다', !!plus)
+    if (plus) {
+      clickAt(plus.x + plus.w / 2, plus.y + plus.h / 2)
+      await wait(500)
+      const now = O.layout.boxes.find(b => b.room?.key === room0.key)?.room.seats
+      ok('좌석 + 가 실제로 늘린다', now === before + 1, `${before} → ${now}`)
+      const minus = O.buttons.find(b => b.key === room0.key && b.delta === -1)
+      if (minus) { clickAt(minus.x + minus.w / 2, minus.y + minus.h / 2); await wait(500) }
+      const back = O.layout.boxes.find(b => b.room?.key === room0.key)?.room.seats
+      ok('좌석 - 가 되돌린다', back === before, `${before} → ${back}`)
+    }
+    // 빈 좌석 클릭 → 추가 창이 그 폴더로 열린다
+    const empty = O.seats.find(s => s.empty && s.cwd === room0.cwd)
+    ok('빈 좌석이 클릭 대상으로 등록된다', !!empty)
+    if (empty) {
+      clickAt(empty.x + empty.w / 2, empty.y + empty.h / 2)
+      await wait(500)
+      ok('빈 좌석을 누르면 추가 창이 열린다', !$('#modal').hidden)
+      ok('추가 창이 그 방 폴더로 잡혀 있다',
+         $('#curPath').textContent.includes(room0.cwd.split('/').filter(Boolean).pop()),
+         $('#curPath').textContent)
+      $('#closeModal').click(); await wait(250)
+    }
+  }
+
+  // 캐릭터 좌석 클릭 → 선택
+  const seat = O.seats.find(s => !s.empty)
+  if (seat) {
+    clickAt(seat.x + seat.w / 2, seat.y + seat.h / 2)
+    await wait(400)
+    ok('좌석을 누르면 그 캐릭터가 선택된다', O.active === seat.name, `${O.active} vs ${seat.name}`)
+  }
+
+  // 손님 위치는 띄엄띄엄 오므로 부드럽게 따라가야 한다
+  {
+    const id = '__probe_smooth__'
+    const put = (x, y) => O.setGuests([{ id, name: '보간', x, y, dir: 1, say: '', jumpSeq: 0 }])
+    const keep = O.guests
+    put(100, 100); await wait(250)
+    const seen = []
+    const t0 = performance.now()
+    let step = 0
+    const timer = setInterval(() => { step++; put(100 + step * 20, 100) }, 100)
+    while (performance.now() - t0 < 700) {
+      const j = O.guestState.get(id)
+      if (j) seen.push(Math.round(j.x))
+      await wait(16)
+    }
+    clearInterval(timer)
+    O.setGuests(keep)
+    const uniq = new Set(seen).size
+    ok('손님 이동이 끊기지 않고 이어진다', seen.length > 10 && uniq > seen.length * 0.5,
+       `${uniq}/${seen.length} 지점`)
+  }
+
+  // 창 크기가 바뀌어도 사무실(월드)과 내 좌표는 그대로여야 한다
+  {
+    O.me.moving = false; O.me.keys.clear(); O.me.tx = O.me.x; O.me.ty = O.me.y
+    await wait(150)
+    const w0 = { w: O.layout.world.w, h: O.layout.world.h }
+    const p0 = { x: Math.round(O.me.x), y: Math.round(O.me.y) }
+    const box0 = O.layout.boxes.map(b => `${Math.round(b.x)},${Math.round(b.y)}`).join(' ')
+    const fold = $('#toggleChat')
+    fold.click(); await wait(700)
+    const w1 = { w: O.layout.world.w, h: O.layout.world.h }
+    const p1 = { x: Math.round(O.me.x), y: Math.round(O.me.y) }
+    const box1 = O.layout.boxes.map(b => `${Math.round(b.x)},${Math.round(b.y)}`).join(' ')
+    fold.click(); await wait(700)
+    ok('창이 바뀌어도 사무실 크기는 그대로다', w0.w === w1.w && w0.h === w1.h,
+       `${w0.w}x${w0.h} vs ${w1.w}x${w1.h}`)
+    ok('창이 바뀌어도 방 위치는 그대로다', box0 === box1)
+    ok('창이 바뀌어도 내 좌표는 그대로다', p0.x === p1.x && p0.y === p1.y,
+       `${p0.x},${p0.y} vs ${p1.x},${p1.y}`)
+  }
+
+  // 점프 — 눈에 보이는 높이로 떴다가 내려와야 한다
+  {
+    $('#input').blur(); await wait(150)
+    O.me.jump = 0; O.me.jumpV = 0
+    let peak = 0
+    const t0 = performance.now()
+    dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', bubbles: true, cancelable: true }))
+    while (performance.now() - t0 < 1500) {
+      peak = Math.max(peak, O.me.jump)
+      if (O.me.jump === 0 && performance.now() - t0 > 80) break
+      await wait(20)
+    }
+    const ms = performance.now() - t0
+    ok('점프가 눈에 띄는 높이로 뜬다', peak > 15, `${Math.round(peak)}px`)
+    ok('점프 체공이 0.3~0.5초다', ms > 280 && ms < 520, `${Math.round(ms)}ms`)
+    ok('점프 뒤 바닥으로 돌아온다', O.me.jump === 0)
+
+    // 손님 점프 연동 — 번호가 오르면 받는 쪽에서 곡선을 재생한다
+    const keep = O.guests
+    let 등록확인 = false, 뛰었나 = false, 내려왔나 = false
+    for (let i = 0; i < 15 && !뛰었나; i++) {
+      const gid = `__probe_guest_${i}_${Math.floor(performance.now())}__`
+      const f = { id: gid, name: '점검', x: 40, y: 40, dir: 1, say: '', jumpSeq: 0 }
+      const t = () => O.guestState.get(gid)?.t ?? null
+      O.setGuests([f]); await wait(70)
+      if (!O.guestState.has(gid)) continue          // 서버 갱신에 밀림 → 다시
+      등록확인 = 등록확인 || t() === null
+      O.setGuests([{ ...f, jumpSeq: 1 }]); await wait(70)
+      if (!O.guestState.has(gid)) continue
+      if (t() !== null) {
+        뛰었나 = true
+        await wait(450)
+        내려왔나 = !O.guestState.has(gid) || t() === null
+      }
+    }
+    ok('점프 전에는 손님이 안 뛴다', 등록확인)
+    ok('점프 번호가 오르면 손님이 뛴다', 뛰었나)
+    ok('손님 점프도 끝나면 내려온다', 뛰었나 && 내려왔나)
+    O.setGuests(keep)
+  }
+
+  // 이동 속도가 화면 주사율에 안 흔들리는지 (프레임당이 아니라 초당이어야 한다)
+  {
+    O.me.x = 20; O.me.y = 20; O.me.tx = 20; O.me.ty = 20; O.me.moving = false
+    await wait(200)
+    const t0 = performance.now(), from = { x: O.me.x, y: O.me.y }
+    O.walkToPoint(20 + 200, 20 + 12)
+    while (O.me.moving && performance.now() - t0 < 6000) await wait(16)
+    const px = Math.hypot(O.me.x - from.x, O.me.y - from.y) / ((performance.now() - t0) / 1000)
+    ok('이동 속도가 화면 주사율과 무관하다 (약 192px/초)',
+       Math.abs(px - 192) < 25, `${Math.round(px)}px/초`)
+  }
+
+  // 빈 바닥 탭 → 그 자리로 이동 (모바일엔 키보드가 없다)
+  {
+    const p0 = { x: O.me.x, y: O.me.y }
+    // 방·좌석·버튼이 없는 자리를 고른다 (아래쪽 여백)
+    clickAt(O.layout.world.w * 0.5, O.layout.world.h - 10)
+    await wait(1500)
+    ok('빈 바닥을 누르면 그 자리로 걸어간다',
+       Math.round(O.me.x) !== Math.round(p0.x) || Math.round(O.me.y) !== Math.round(p0.y),
+       `${Math.round(p0.x)},${Math.round(p0.y)} → ${Math.round(O.me.x)},${Math.round(O.me.y)}`)
+  }
+
+  // 키보드 이동 — 입력창에 포커스가 있으면 이동키는 무시되는 게 정상이라 먼저 뺀다
+  if (O) {
+    $('#input').blur(); await wait(150)
+    const p0 = { x: O.me.x, y: O.me.y }
+    dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true }))
+    await wait(120)
+    dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowRight', bubbles: true }))
+    ok('방향키로 캐릭터가 움직인다', O.me.x !== p0.x, `${p0.x} → ${O.me.x}`)
+    O.goHome(); await wait(100)
+    ok('goHome 이 대표님실 안으로 되돌린다', (() => {
+      const b = O.layout.boxes.find(x => x.kind === 'boss')
+      return O.me.x >= b.x && O.me.x <= b.x + b.w && O.me.y >= b.y - 8 && O.me.y <= b.y + b.h
+    })())
+  }
+
+  // ── 말풍선 ────────────────────────────────────────────
+  const office = window.__office
+  if (office) {
+    const long = '가'.repeat(120)
+    office.sayMe(long)
+    await wait(300)
+    { const e = newErrs(); ok('긴 말풍선이 에러 없이 그려진다', e.length === 0, e.join(' / ')) }
+    office.meBubble = null
+  } else {
+    results.push({ name: '말풍선 검사 (office 핸들 없음)', ok: true, detail: 'skip' })
+  }
+
+  // ── 모드 전환 ─────────────────────────────────────────
+  const input = $('#input')
+  const ent = t => t.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
+  if (!input.disabled) {
+    // 한글 조합 중 Enter 는 전송이 아니다 — 막지 않으면 마지막 글자만 전송된다
+    input.focus()
+    input.value = '조합중인문장'
+    input.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Enter', code: 'Enter', isComposing: true, bubbles: true, cancelable: true }))
+    await wait(150)
+    ok('조합 중 엔터는 전송하지 않는다', input.value === '조합중인문장',
+       `value=${JSON.stringify(input.value)}`)
+    input.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Enter', code: 'Enter', keyCode: 229, bubbles: true, cancelable: true }))
+    await wait(150)
+    ok('keyCode 229 엔터도 전송하지 않는다', input.value === '조합중인문장',
+       `value=${JSON.stringify(input.value)}`)
+    input.value = ''
+
+    ent(input); await wait(120)
+    ok('빈 입력창에서 엔터를 누르면 이동 모드', document.activeElement !== input, document.activeElement.tagName)
+    ent(document.body); await wait(120)
+    ok('이동 모드에서 엔터를 누르면 대화 모드', document.activeElement === input, document.activeElement.tagName)
+    input.blur()
+  } else {
+    results.push({ name: '모드 전환 (선택된 캐릭터 없음)', ok: true, detail: 'skip' })
+  }
+
+  // ── 단축키 ────────────────────────────────────────────
+  {
+    const lay = document.querySelector('.layout')
+    const key = k => dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }))
+    const before = lay.classList.contains('folded')
+    key('Tab'); await wait(600)
+    const toggled = lay.classList.contains('folded') !== before
+    key('Tab'); await wait(600)
+    ok('탭으로 기록창이 열리고 닫힌다',
+       toggled && lay.classList.contains('folded') === before)
+
+    if (O.roster.length) {
+      $('#input').blur(); await wait(120)
+      key('1'); await wait(400)
+      ok('숫자 1 이 첫 캐릭터를 지목한다', O.active === O.roster[0].name, `${O.active}`)
+      ok('숫자로 지목하면 바로 입력 상태가 된다', document.activeElement === $('#input'))
+      // 대화 모드에서는 숫자가 그냥 입력이어야 한다
+      const was = O.active
+      $('#input').focus()
+      key(String(Math.min(9, O.roster.length + 1)))
+      await wait(300)
+      ok('입력 중에는 숫자가 단축키로 안 먹는다', O.active === was, `${was} → ${O.active}`)
+      $('#input').blur()
+    } else {
+      results.push({ name: '숫자 단축키 (캐릭터 없음)', ok: true, detail: 'skip' })
+    }
+  }
+
+  // ── 여러 명에게 한 번에 ──────────────────────────────
+  if (O.roster.length >= 2) {
+    const rows = () => [...document.querySelectorAll('#targetPicker .row2')]
+    const chip = $('#target')
+    chip.click(); await wait(250)
+    ok('대상 고르기 창이 열린다', !$('#targetPicker').hidden)
+    rows()[0].click(); await wait(250)
+    ok('전체를 고르면 칩이 인원수를 보여준다', /전체 \d+명/.test(chip.textContent), chip.textContent)
+
+    // 실제로 보내지 않고 전송 대상만 확인한다
+    let sent = []
+    const orig = WebSocket.prototype.send
+    WebSocket.prototype.send = function (d) {
+      try { const m = JSON.parse(d); if (m.type === 'say') { sent.push(m.to); return } } catch {}
+      return orig.call(this, d)
+    }
+    const inp = $('#input')
+    inp.value = '__probe__'
+    inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await wait(500)
+    WebSocket.prototype.send = orig
+    inp.value = ''
+    ok('전체 선택 시 모두에게 나간다', sent.length === O.roster.length, `${sent.length}/${O.roster.length}`)
+
+    dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }))
+    await wait(300)
+    ok('숫자로 지목하면 여러 명 선택이 풀린다', !/명$/.test(chip.textContent), chip.textContent)
+    $('#targetPicker').hidden = true
+  } else {
+    results.push({ name: '여러 명 전송 (캐릭터 2명 미만)', ok: true, detail: 'skip' })
+  }
+
+  removeEventListener('error', onErr)
+  ok('전체 과정에서 콘솔 에러 없음', errs.length === 0, [...new Set(errs)].join(' / '))
+  return { pass: results.filter(r => r.ok).length, fail: results.filter(r => !r.ok).length, clicks, results }
+}

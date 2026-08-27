@@ -1,0 +1,71 @@
+// 실제 claude 프로세스를 띄우는 통합 테스트. 구독 사용량을 쓰므로 기본은 건너뛴다.
+//   PO_E2E=1 npm test        또는   PO_E2E=1 node --test test/e2e.test.js
+import { test, before, after, describe } from 'node:test'
+import assert from 'node:assert/strict'
+import { rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { TestServer, tempWorkdir } from './harness.js'
+
+const RUN = process.env.PO_E2E === '1'
+
+describe('세션 수명주기 (실제 프로세스)', { skip: RUN ? false : 'PO_E2E=1 일 때만 돕니다' }, () => {
+  let S, cwd, c
+  before(async () => {
+    S = await new TestServer().start()
+    cwd = tempWorkdir('.tmp-e2e-')
+    writeFileSync(join(cwd, 'MARKER.txt'), 'e2e', 'utf8')
+    c = await S.connect()
+  })
+  after(async () => {
+    try { c?.send({ type: 'sleep', who: '테스터' }); await new Promise(r => setTimeout(r, 2500)) } catch {}
+    await c?.close()
+    await S?.stop()
+    if (cwd) rmSync(cwd, { recursive: true, force: true })
+  })
+
+  test('캐릭터를 올리고 첫 명령으로 세션이 생긴다', async () => {
+    c.send({ type: 'addNew', name: '테스터', cwd, model: 'claude-sonnet-5', effort: 'low' })
+    await c.until(m => m.type === 'roster' && m.roster.some(x => x.name === '테스터'))
+
+    const at = c.mark()
+    c.send({ type: 'say', to: '테스터', text: '"완료"라고만 답해. 도구는 쓰지 마.' })
+
+    // 기동 → 작업 → 응답
+    await c.until(m => m.type === 'roster' &&
+      ['starting', 'working'].includes(m.roster.find(x => x.name === '테스터')?.state), 25000, at)
+    const text = await c.until(m => m.type === 'event' && m.who === '테스터' && m.kind === 'text', 90000, at)
+    assert.match(text.text, /완료/)
+
+    const done = await c.until(m => m.type === 'roster' &&
+      m.roster.find(x => x.name === '테스터')?.state === 'idle', 60000)
+    const ch = done.roster.find(x => x.name === '테스터')
+    assert.match(ch.sessionId ?? '', /^[0-9a-f-]{36}$/, `세션 ID 가 안 생겼다: ${ch.sessionId}`)
+    assert.ok(ch.slashCommands?.length > 100, `슬래시 명령이 ${ch.slashCommands?.length}개뿐`)
+    assert.equal(ch.permissionMode, 'auto')
+  })
+
+  test('대화가 실제 세션 파일에 쌓인다', async () => {
+    const r = await S.json('/api/roster')
+    const sid = r.find(x => x.name === '테스터').sessionId
+    const base = join(homedir(), '.claude', 'projects')
+    const hit = readdirSync(base).some(d => existsSync(join(base, d, sid + '.jsonl')))
+    assert.ok(hit, `${sid}.jsonl 을 못 찾았다`)
+  })
+
+  test('재우면 자고, 로스터에 세션 ID 가 남는다', async () => {
+    const at = c.mark()
+    c.send({ type: 'sleep', who: '테스터' })
+    await c.until(m => m.type === 'roster' &&
+      m.roster.find(x => x.name === '테스터')?.state === 'asleep', 20000, at)
+    assert.ok(S.readState('roster.json').characters.find(x => x.name === '테스터').sessionId)
+  })
+
+  test('같은 세션으로 이어서 기억한다', async () => {
+    const at = c.mark()
+    c.send({ type: 'say', to: '테스터', text: '방금 내가 뭐라고 답하라고 했지? 그 단어만 말해.' })
+    const text = await c.until(m => m.type === 'event' && m.who === '테스터' && m.kind === 'text' &&
+      /완료/.test(m.text), 90000, at)
+    assert.match(text.text, /완료/)
+  })
+})

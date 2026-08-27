@@ -1,0 +1,10 @@
+import { TestServer, tempWorkdir } from './harness.js'
+const S = await new TestServer().start()
+const c = await S.connect()
+const cwd = tempWorkdir()
+c.send({ type: 'addNew', name: '알파', cwd })
+await new Promise(r => setTimeout(r, 1500))
+console.log('받은:', c.seen.map(m => m.type + (m.type === 'error' ? ' :: ' + m.message : '')).join(' | '))
+console.log('REST 로스터:', JSON.stringify(await S.json('/api/roster')))
+console.log('--- stderr ---\n' + (S.stderr || '(없음)'))
+await S.stop()
