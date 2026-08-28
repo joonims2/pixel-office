@@ -11,7 +11,7 @@ import * as config from './config.js'
 import { indexSessions, recentFolders } from './sessions.js'
 import { listDirs, safeDir } from './browse.js'
 import { trimEvent } from './logcap.js'
-import { readConversation, transcriptPath, mergeLog } from './transcript.js'
+import { readConversation, transcriptPath, mergeLog, CONV_KINDS } from './transcript.js'
 import { touch as touchAppRecord, backfill as backfillAppRecord, successorOf } from './app-record.js'
 import { STATE_DIR } from './paths.js'
 
@@ -429,6 +429,11 @@ wss.on('connection', (ws, req) => {
           roster.setSession(m.who, next).then(() => {
             succCache = { at: 0, map: new Map() }
             syncSig.delete(m.who)
+            // 버린 갈래의 대화를 먼저 비운다.
+            // mergeLog 은 '전사보다 새것' 을 진행 중인 턴으로 보고 남기는데,
+            // 세션을 갈아탄 직후에는 그게 버리기로 한 갈래의 대화다 —
+            // 그대로 두면 옛 갈래의 마지막 대화가 새 세션 기록 끝에 붙어 버린다
+            logs.set(m.who, (logs.get(m.who) ?? []).filter(e => !CONV_KINDS.has(e.kind)))
             syncLog(m.who, next)
             broadcast({ type: 'roster', roster: rosterOut() })
             broadcast({ type: 'replayOne', who: m.who, log: logs.get(m.who) ?? [] })

@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { TestServer, tempWorkdir } from './harness.js'
-import { readConversation, transcriptPath, mergeLog } from '../src/transcript.js'
+import { readConversation, transcriptPath, mergeLog, CONV_KINDS } from '../src/transcript.js'
 
 const PROJECTS = join(homedir(), '.claude', 'projects')
 let S, cwd, projDir, sid, file, c
@@ -142,4 +142,22 @@ test('상한을 넘으면 최근 것만 남는다', () => {
   const out = mergeLog(conv, [], 10)
   assert.equal(out.length, 10)
   assert.equal(out[out.length - 1].text, 'c29')
+})
+
+test('세션을 갈아타면 버린 갈래의 대화는 안 남는다', () => {
+  // mergeLog 은 '전사보다 새것' 을 진행 중인 턴으로 보고 남긴다.
+  // 세션을 갈아탄 직후에는 그게 버리기로 한 갈래의 대화라, 먼저 비우고 맞춰야 한다.
+  // 실측으로 겪었다 — 갈아탄 뒤에도 옛 갈래의 12:35 대화가 새 기록 끝에 붙어 있었다
+  const 새전사 = [{ kind: 'text', text: '새 세션 마지막', at: 1000 }]
+  const 옛갈래 = [
+    { kind: 'text', text: '버린 갈래의 나중 대화', at: 9999 },
+    { kind: 'permissionRequest', text: '권한 물음', at: 500 },
+  ]
+  // 그냥 합치면 버린 갈래가 딸려 온다
+  assert.ok(mergeLog(새전사, 옛갈래).some(e => e.text === '버린 갈래의 나중 대화'))
+  // 대화 종류를 먼저 비우고 합치면 안 딸려 온다 (서버가 하는 일)
+  const 비운뒤 = 옛갈래.filter(e => !CONV_KINDS.has(e.kind))
+  const out = mergeLog(새전사, 비운뒤)
+  assert.ok(!out.some(e => e.text === '버린 갈래의 나중 대화'))
+  assert.ok(out.some(e => e.text === '권한 물음'), '전사에 없는 종류는 그래도 남아야 한다')
 })
