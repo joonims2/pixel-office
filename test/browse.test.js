@@ -74,7 +74,10 @@ function 우회조합() {
       // '홈 안이네' 하고 통과시킨다 — 실제로 열리는 곳은 홈 밖인데도.
       // 이게 없으면 착지점이 없어 그냥 실패하므로 우회 자체가 성립하지 않는다
       mkdirSync(join(T, 형제), { recursive: true })
-      const 열린곳 = spawnSync('/bin/pwd', [], { cwd: 우회, encoding: 'utf8' }).stdout?.trim()
+      // /bin/pwd 는 윈도우에 없다. 노드로 실제 작업 폴더를 물어본다
+      const 열린곳 = spawnSync(process.execPath,
+        ['-e', 'process.stdout.write(process.cwd())'],
+        { cwd: 우회, encoding: 'utf8' }).stdout?.trim()
       if (열린곳 && !열린곳.startsWith(HOME)) return { 우회, 열린곳 }
       rmSync(join(T, 형제), { recursive: true, force: true })
     }

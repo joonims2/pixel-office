@@ -6,12 +6,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { WebSocket } from 'ws'
 
-const CANDIDATES = [
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-  process.env.CHROME_PATH,
-].filter(Boolean)
+// OS 마다 자리가 다르다. 위에서부터 있는 것을 쓰고, 없으면 UI 검사를 건너뛴다
+function candidates() {
+  const out = [process.env.CHROME_PATH]
+  if (process.platform === 'win32') {
+    const pf = [process.env.PROGRAMFILES, process.env['PROGRAMFILES(X86)'], process.env.LOCALAPPDATA]
+    for (const base of pf.filter(Boolean)) {
+      out.push(join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'))
+      out.push(join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe'))
+    }
+  } else if (process.platform === 'darwin') {
+    out.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
+    out.push('/Applications/Chromium.app/Contents/MacOS/Chromium')
+    out.push('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge')
+  } else {
+    out.push('/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser')
+  }
+  return out.filter(Boolean)
+}
+const CANDIDATES = candidates()
 
 export function findChrome() {
   return CANDIDATES.find(p => existsSync(p)) ?? null

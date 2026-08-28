@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { pathToFileURL } from 'node:url'
+import { claudeBin } from './claude-bin.js'
 import { buildArgs, userTurn } from './claude-args.js'
 import { normalize } from './protocol.js'
 import { TranscriptTail } from './transcript.js'
@@ -65,7 +66,7 @@ export class Character extends EventEmitter {
       officeTools: true,
     })
 
-    this.proc = spawn('claude', args, {
+    this.proc = spawn(claudeBin(), args, {
       cwd: this.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...this.#gateEnv(), PO_CHAR: this.name, PO_URL: process.env.PO_URL ?? 'http://localhost:4300/api/tool' },

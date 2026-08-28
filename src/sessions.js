@@ -1,14 +1,15 @@
 // ~/.claude/projects 의 기존 세션을 인덱싱한다.
 // 폴더명은 경로를 인코딩한 것이라 한글이 대시로 뭉개져 역변환이 안 된다.
 // 대신 JSONL 앞부분의 cwd 필드에서 원본 경로를 얻는다.
+import { appGlob } from './app-paths.js'
 import { openSync, readSync, closeSync, statSync, fstatSync, globSync, readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
 
 const PROJECTS = join(homedir(), '.claude', 'projects')
 const LIVE_DIR = join(homedir(), '.claude', 'sessions')
-const APP_RECORDS = join(homedir(),
-  'Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json')
+// 앱 폴더 자리는 OS 마다 다르다 — app-paths.js 가 찾아 준다 (없으면 null)
+const APP_RECORDS = appGlob('claude-code-sessions', '*', '*', 'local_*.json')
 
 const HEAD_BYTES = 96 * 1024   // 63MB 짜리 세션도 있으므로 앞부분만 읽는다
 // 세션명(ai-title)·주소(agent-name)·마지막 프롬프트는 대화가 진행되며 뒤에 덧붙는다.
@@ -100,6 +101,7 @@ export function liveSessions() {
 
 function appTitles() {
   const m = new Map()
+  if (!APP_RECORDS) return m          // 앱을 안 깔았으면 제목은 그냥 없다
   let files = []
   try { files = globSync(APP_RECORDS) } catch { return m }
   for (const f of files) {

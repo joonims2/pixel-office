@@ -1,24 +1,23 @@
 // 데스크톱 앱이 claude 를 띄우는 명령줄을 재현한다.
 // 앱의 실제 프로세스에서 추출한 플래그 조합이며 -p 는 쓰지 않는다.
 import { globSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { appGlob } from './app-paths.js'
 
 const SRC = dirname(fileURLToPath(import.meta.url))
 export const GATE_PLUGIN = join(SRC, 'office-plugin')
 export const OFFICE_MCP = join(SRC, 'office-mcp.cjs')
 
-const APP_PLUGIN_GLOB = join(
-  homedir(),
-  'Library/Application Support/Claude/local-agent-mode-sessions/*/*/rpm/plugin_*',
-)
+// 앱 폴더 자리는 OS 마다 다르다 — app-paths.js 가 찾아 준다 (없으면 null)
+const APP_PLUGIN_GLOB = appGlob('local-agent-mode-sessions', '*', '*', 'rpm', 'plugin_*')
 
 let cached = null
 
 /** 앱이 세션마다 넘기는 도메인 스킬팩 경로. UUID 가 박혀 있어 런타임에 찾는다. */
 export function pluginDirs() {
   if (cached) return cached
+  if (!APP_PLUGIN_GLOB) return (cached = [])   // 앱을 안 깔았으면 스킬팩도 없다
   try {
     cached = globSync(APP_PLUGIN_GLOB).sort()
   } catch {

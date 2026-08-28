@@ -23,7 +23,7 @@ npm run loop -- --watch  # src/ public/ test/ 가 바뀔 때마다 다시
 ```bash
 npm test          # 서버·프로토콜 (58개, ~25초) — claude 프로세스를 안 띄운다
 npm run test:ui   # UI 자가진단을 헤드리스 크롬으로 (57검사 × 4 화면, ~2분 40초)
-npm run test:e2e  # 실제 세션을 띄우는 통합 테스트 (4개, ~15초, 구독 사용량 씀)
+npm run test:e2e  # 실제 세션을 띄우는 통합 테스트 (5개, ~25초, 구독 사용량 씀)
 npm run doctor    # 클로드 CLI 쪽이 그대로인지
 ```
 
@@ -72,6 +72,15 @@ npm run doctor
 | `test/e2e.test.js` | 4 | 실제 프로세스 기동 → 세션 생성 → 대화 파일 → 재우기 → 재개 |
 | `test/ui-probe.js` | 107 | 반응형·테마·외모·좌석·방·말풍선·점프·이동·손님 연동·여러 명 전송·헤더·기록 트레이스·안내줄·채용 창 |
 | `test/ui.test.js` | 4×107 | 위 프로브를 네 화면 크기에서 헤드리스로 |
+
+## 운영체제
+
+macOS 와 윈도우에서 돈다. 자리가 다른 것들은 실행할 때 찾는다 —
+데스크톱 앱 데이터 폴더(`src/app-paths.js`), `claude` 실행 파일(`src/claude-bin.js`),
+크롬(`test/browser.js`). 못 찾으면 그 기능만 빠지고 나머지는 그대로 돈다.
+
+npm 스크립트의 `VAR=1 node x` 는 윈도우 cmd 에서 안 먹으므로
+`node scripts/with-env.mjs VAR=1 x` 를 쓴다 (cross-env 같은 의존성 없이).
 
 ## 격리
 

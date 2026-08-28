@@ -537,7 +537,10 @@ server.on('error', e => {
   throw e
 })
 
-server.listen(PORT, '0.0.0.0', () => {
+// 기본은 0.0.0.0 — 같은 와이파이의 다른 기기가 붙을 수 있어야 하기 때문이다.
+// (붙는 것과 들어오는 것은 다른 문제다. 외부 접속을 켜고 암호를 맞춰야 실제로 들어온다.)
+// 아예 이 컴퓨터 밖으로 안 열고 싶으면 HOST=127.0.0.1 로 띄운다.
+server.listen(PORT, process.env.HOST || '0.0.0.0', () => {
   const c = config.get()
   console.log('')
   console.log(`  픽셀 오피스  →  http://localhost:${PORT}`)

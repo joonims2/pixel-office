@@ -1114,9 +1114,13 @@ export class Office {
   }
 }
 
-/** 폴더 경로 → 방 이름. 폴더명이 겹치면 상위 폴더까지 붙인다 */
+/**
+ * 폴더 경로 → 방 이름. 폴더명이 겹치면 상위 폴더까지 붙인다.
+ * 구분자를 '/' 로만 자르면 윈도우 경로(C:\\Users\\...\\project)가 통째로 한 조각이 돼서
+ * 방 이름이 전체 경로로 나온다. 두 구분자를 다 본다.
+ */
 function roomLabels(cwds) {
-  const parts = p => p.split('/').filter(Boolean)
+  const parts = p => p.split(/[/\\]/).filter(Boolean)
   const base = p => parts(p).pop() ?? p
   const seen = new Map()
   for (const p of cwds) seen.set(base(p), (seen.get(base(p)) ?? 0) + 1)

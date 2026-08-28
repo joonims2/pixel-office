@@ -1,25 +1,37 @@
 {
   "name": "pixel-office",
   "version": "0.1.0",
-  "private": true,
-  "type": "module",
   "description": "Claude Code 세션을 캐릭터로 다루는 로컬 오피스 UI",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "claude",
+    "claude-code",
+    "pixel-art",
+    "office",
+    "agents",
+    "한국어"
+  ],
+  "os": [
+    "darwin",
+    "win32"
+  ],
   "scripts": {
     "start": "node src/server.js",
     "char": "node src/character.js",
     "test": "node --test test/protocol.test.js test/args.test.js test/server.test.js test/logs-access.test.js test/browse.test.js test/logcap.test.js test/app-record.test.js test/transcript-sync.test.js test/guest-session.test.js",
-    "start:lan": "HOST=0.0.0.0 node src/server.js",
-    "test:e2e": "PO_E2E=1 node --test --test-timeout=300000 test/e2e.test.js",
+    "test:e2e": "node scripts/with-env.mjs PO_E2E=1 --test --test-timeout=300000 test/e2e.test.js",
     "test:all": "npm test && npm run test:ui && npm run test:e2e",
-    "start:dev": "PO_DEV=1 node src/server.js",
+    "start:dev": "node scripts/with-env.mjs PO_DEV=1 src/server.js",
     "doctor": "node src/doctor.js",
     "test:ui": "node --test --test-timeout=360000 test/ui.test.js",
-    "loop": "node test/loop.js"
+    "loop": "node test/loop.js",
+    "start:local": "node scripts/with-env.mjs HOST=127.0.0.1 src/server.js"
   },
   "dependencies": {
     "ws": "^8.18.0"
-  },
-  "engines": {
-    "node": ">=22"
   }
 }

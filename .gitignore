@@ -5,3 +5,4 @@ state/
 _testbed/
 .tmp-test-*
 .tmp-e2e-*
+.playwright-mcp/

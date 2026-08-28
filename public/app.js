@@ -13,8 +13,10 @@ const withToken = path => TOKEN ? path + (path.includes('?') ? '&' : '?') + 't='
 
 const $ = s => document.querySelector(s)
 const el = (t, c, x) => { const n = document.createElement(t); if (c) n.className = c; if (x != null) n.textContent = x; return n }
-// 홈 경로를 ~ 로 줄인다. 같은 정규식을 다섯 군데 복붙해둔 탓에 /home 대응 같은 건 손댈 엄두가 안 났다
-const shortPath = p => String(p ?? '').replace(/^\/(Users|home)\/[^/]+/, '~')
+// 홈 경로를 ~ 로 줄인다. macOS(/Users/이름) 와 윈도우(C:\\Users\\이름) 를 둘 다 본다
+const shortPath = p => String(p ?? '')
+  .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+/, '~')
+  .replace(/^\/(Users|home)\/[^/]+/, '~')
 
 const state = {
   roster: [], active: null,
@@ -573,7 +575,8 @@ function renderHead() {
     : c.state === 'asleep' ? 'var(--faint)' : 'var(--ink)'
   head.append(st)
 
-  const short = c.cwd.split('/').filter(Boolean).slice(-2).join('/')
+  // 윈도우 경로도 잘라야 한다 — '/' 로만 자르면 C:\\... 가 통째로 한 조각이다
+  const short = c.cwd.split(/[/\\]/).filter(Boolean).slice(-2).join('/')
   const dir = el('span', null, short)
   // 세션 해시는 여기 넣어 둔다 — 평소엔 볼 일이 없고 물어볼 때만 필요하다
   dir.title = c.cwd + (c.sessionId ? `\n세션 ${c.sessionId}` : '')
@@ -1288,7 +1291,7 @@ function renameNotice(name) {
     ? state.modal.pickedSession?.cwd : state.modal.pickedDir
   const want = state.modal.forCwd
   if (want && pickedCwd && pickedCwd !== want) {
-    const base = p => p.split('/').filter(Boolean).pop()
+    const base = p => p.split(/[/\\]/).filter(Boolean).pop()
     msgs.push(`방은 폴더로 나뉩니다. 이 캐릭터는 "${base(want)}" 가 아니라 "${base(pickedCwd)}" 방에 앉습니다.`)
   }
 

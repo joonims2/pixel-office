@@ -12,13 +12,11 @@
 //  · 앱이 쓰는 압축 JSON 형식을 그대로 지킨다 (round-trip 이 바이트 단위로 같음을 확인함)
 //  · tmp → rename 이라 앱이 반쯤 쓰인 파일을 읽는 일이 없다
 import { globSync, readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { writeJson } from './atomic.js'
+import { appGlob } from './app-paths.js'
 import { transcriptPath } from './transcript.js'
 
-const RECORDS = join(homedir(),
-  'Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json')
+const RECORDS = appGlob('claude-code-sessions', '*', '*', 'local_*.json')
 
 // 파일명이 앱 쪽 id 라 내용을 봐야 찾을 수 있다. 턴마다 27개를 다시 파싱할 이유는 없다
 const pathCache = new Map()   // cliSessionId -> 파일 경로
@@ -34,6 +32,7 @@ export function findRecord(cliSessionId) {
     } catch {}
     pathCache.delete(cliSessionId)
   }
+  if (!RECORDS) return null           // 앱을 안 깔았으면 갱신할 기록도 없다
   let files = []
   try { files = globSync(RECORDS) } catch { return null }
   for (const path of files) {
@@ -100,6 +99,8 @@ export function backfill(cliSessionId) {
  */
 export function successorOf(cliSessionId) {
   if (!cliSessionId) return null
+  if (!RECORDS) return null           // 앱을 안 깔았으면 갱신할 기록도 없다
+  if (!RECORDS) return null
   let files = []
   try { files = globSync(RECORDS) } catch { return null }
   const recs = []

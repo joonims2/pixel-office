@@ -1,6 +1,8 @@
 // 클로드가 업데이트되면 우리가 붙잡고 있던 것이 바뀔 수 있다.
 // 무엇이 깨졌는지 한눈에 보여준다.   실행:  npm run doctor
 import { spawnSync } from 'node:child_process'
+import { claudeBin, claudeBinInfo } from './claude-bin.js'
+import { appDir, searchedPaths } from './app-paths.js'
 import { existsSync, readFileSync, globSync, statSync, openSync, readSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -17,7 +19,13 @@ console.log('\n픽셀 오피스 점검\n')
 
 // ── 1. claude 실행 파일 ────────────────────────────────
 console.log('클로드 코드')
-const ver = spawnSync('claude', ['--version'], { encoding: 'utf8' })
+console.log(`  ${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? '윈도우' : process.platform} · Node ${process.version}`)
+{
+  const b = claudeBinInfo()
+  b.found ? ok(`claude 실행 파일 — ${b.path}`)
+          : nope('claude 를 PATH 에서 못 찾았습니다', 'PO_CLAUDE_BIN 으로 직접 알려줄 수 있습니다')
+}
+const ver = spawnSync(claudeBin(), ['--version'], { encoding: 'utf8' })
 if (ver.error) {
   nope('claude 를 찾을 수 없습니다', String(ver.error.message))
 } else {
@@ -51,7 +59,7 @@ for (let i = 0; i < PROBE.length; i++) {
 }
 if (!ver.error) {
   for (const f of FLAGS) {
-    const r = spawnSync('claude', ['--output-format', 'stream-json', '--input-format', 'stream-json', ...f],
+    const r = spawnSync(claudeBin(), ['--output-format', 'stream-json', '--input-format', 'stream-json', ...f],
       { encoding: 'utf8', input: '', timeout: 15000 })
     const out = `${r.stdout ?? ''}${r.stderr ?? ''}`
     if (/unknown option|unknown argument/i.test(out)) {
@@ -141,6 +149,12 @@ else {
 
 // ── 5. 데스크톱 앱 연동 (있으면 좋은 것) ────────────────
 console.log('\n데스크톱 앱 연동 (없어도 동작합니다)')
+{
+  const dir = appDir()
+  dir ? ok(`앱 데이터 폴더 — ${dir}`)
+      : soft('앱 데이터 폴더를 못 찾았습니다',
+             `본 자리: ${searchedPaths().join(' · ')}\n  PO_CLAUDE_APP_DIR 로 직접 알려줄 수 있습니다`)
+}
 const plug = globSync(join(homedir(),
   'Library/Application Support/Claude/local-agent-mode-sessions/*/*/rpm/plugin_*'))
 plug.length ? ok(`도메인 스킬팩 ${plug.length}개`)
