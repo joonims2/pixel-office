@@ -765,6 +765,16 @@ function renderHead() {
   if (c.queued) head.append(el('span', null, `보낼 말 ${c.queued}개 대기`))
 
   const acts = el('div', 'acts')
+  // 글씨 크기 — 사람마다 편한 게 다르다. 브라우저 확대와 달리 사무실은 안 건드린다
+  {
+    const 작게 = el('button', 'btn', '가－')
+    작게.title = '기록 글씨 작게'
+    작게.onclick = () => bumpFont(-1)
+    const 크게 = el('button', 'btn', '가＋')
+    크게.title = '기록 글씨 크게'
+    크게.onclick = () => bumpFont(+1)
+    acts.append(작게, 크게)
+  }
   if (c.successor) {
     const b = el('button', 'btn on', '새 세션 이어받기')
     b.title = '앱이 옮겨간 새 세션을 이 캐릭터가 이어받습니다.\n'
@@ -1568,6 +1578,90 @@ $('#confirmAdd').onclick = () => {
   }
   modal.hidden = true; resetModal()
   setTimeout(() => { state.active = name; renderRoster(); renderHead(); renderLog() }, 200)
+}
+
+// ── 기록창 넓이·글씨 크기 ────────────────────────────────
+// 기본 420px 은 긴 글을 읽기엔 좁았다. 절반에서 시작하고, 사이를 끌어 바꾼다.
+// 좁은 화면에서는 위아래로 나뉘므로 높이를 끈다.
+const CHAT_DEFAULT = 50          // %
+const FONT_MIN = 12, FONT_MAX = 24, FONT_DEFAULT = 15
+
+const narrow = () => matchMedia('(max-width: 860px)').matches
+let chatPct = null, logFont = null
+try {
+  chatPct = Number(localStorage.getItem('po.chatPct')) || null
+  logFont = Number(localStorage.getItem('po.logFont')) || null
+} catch {}
+
+function applyChatSize() {
+  const pct = Math.min(85, Math.max(15, chatPct ?? CHAT_DEFAULT))
+  // 가로로 나눌 때와 세로로 나눌 때 쓰는 변수가 다르다
+  document.documentElement.style.setProperty('--chat-w', pct + '%')
+  document.documentElement.style.setProperty('--chat-h', pct + '%')
+  document.documentElement.style.setProperty('--log-font', (logFont ?? FONT_DEFAULT) + 'px')
+}
+function saveChatSize() {
+  try {
+    if (chatPct != null) localStorage.setItem('po.chatPct', String(chatPct))
+    if (logFont != null) localStorage.setItem('po.logFont', String(logFont))
+  } catch {}
+}
+applyChatSize()
+
+/** 글씨 크기를 한 칸 옮긴다 */
+function bumpFont(step) {
+  logFont = Math.min(FONT_MAX, Math.max(FONT_MIN, (logFont ?? FONT_DEFAULT) + step))
+  applyChatSize(); saveChatSize()
+}
+
+// 끌어서 나누기
+{
+  const grip = $('#grip')
+  const lay = document.querySelector('.layout')
+  let dragging = false
+  const pctFrom = e => {
+    const r = lay.getBoundingClientRect()
+    return narrow()
+      ? (1 - (e.clientY - r.top) / r.height) * 100
+      : (1 - (e.clientX - r.left) / r.width) * 100
+  }
+  // 끌기 중에는 창 전체에서 받는다. 손잡이는 11px 이라 조금만 빨리 움직여도
+  // 커서가 벗어나고, 그러면 끌기가 뚝 끊긴다. 포인터 캡처만 믿어도 안 된다 —
+  // 캡처가 실패하는 경우가 있어서 창에도 같이 건다
+  const move = e => {
+    if (!dragging) return
+    chatPct = Math.min(85, Math.max(15, pctFrom(e)))
+    applyChatSize()
+    office.refit()      // 사무실이 같은 프레임에 따라와야 빈 띠가 안 스친다
+    e.preventDefault()
+  }
+  const stop = () => {
+    if (!dragging) return
+    dragging = false
+    grip.classList.remove('on')
+    document.body.style.userSelect = ''
+    removeEventListener('pointermove', move)
+    removeEventListener('pointerup', stop)
+    removeEventListener('pointercancel', stop)
+    saveChatSize()
+  }
+  grip.addEventListener('pointerdown', e => {
+    if (lay.classList.contains('folded')) return
+    dragging = true
+    grip.classList.add('on')
+    // 끄는 동안 글자가 선택되면 지저분하다
+    document.body.style.userSelect = 'none'
+    try { grip.setPointerCapture(e.pointerId) } catch {}
+    addEventListener('pointermove', move)
+    addEventListener('pointerup', stop)
+    addEventListener('pointercancel', stop)
+    e.preventDefault()
+  })
+  // 두 번 누르면 기본값으로
+  grip.addEventListener('dblclick', () => {
+    chatPct = CHAT_DEFAULT
+    applyChatSize(); saveChatSize(); office.refit()
+  })
 }
 
 // ── 기록창 접기 ──────────────────────────────────────────

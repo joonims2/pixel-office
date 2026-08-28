@@ -324,12 +324,18 @@ window.__uiProbe = async function () {
       const 상태들 = ['asleep', 'idle', 'working', 'blocked', 'error']
       O.setRoster(상태들.map((st, i) => ({ ...keep[0], name: '검사' + i, state: st, look: null, status: null })))
       await wait(400)
-      const cam = O.layout.cam
       const 밝기 = {}
       for (const s of O.seats.filter(x => !x.empty)) {
         const st = 상태들[Number(s.name.slice(2))]
+        // 화면이 좁으면 카메라가 훑는 방식이라 멀리 있는 좌석은 캔버스 밖에 있다.
+        // 그 자리로 옮겨 카메라가 잡은 뒤에 재야 한다 (안 그러면 투명한 곳을 읽어 0 이 나온다)
+        O.me.x = s.x + 10; O.me.y = s.y + 15
+        O.me.tx = O.me.x; O.me.ty = O.me.y; O.me.moving = false
+        await wait(120)
+        const cam = O.layout.cam
         const px = Math.round((s.x + 10 + cam.x) * O.scale)
         const py = Math.round((s.y + 15 + cam.y) * O.scale)
+        if (px < 0 || py < 0 || px >= cv.width || py >= cv.height) continue
         // 깜빡임 주기는 프레임 20 이다. rAF 횟수로 세면 부하가 걸린 화면에서
         // 한 주기도 못 돌고 끝나 '안 깜빡인다' 로 잘못 잡힌다 — 프레임이 실제로
         // 세 주기를 돌 때까지 본다 (안 돌면 시간으로 끊는다)
@@ -689,6 +695,63 @@ window.__uiProbe = async function () {
     A.state.roster = 원래
     A.renderRoster(); await wait(200)
     ok('물음이 사라지면 헤더도 비워진다', !/물어봅니다/.test($('#alerts').textContent), $('#alerts').textContent.trim())
+  }
+
+  // ── 기록창 넓이·글씨 크기 ──────────────────────────────
+  // 기본 420px 은 긴 글을 읽기엔 좁았다. 절반에서 시작하고 끌어서 바꾼다
+  if (O.roster.length) {
+    const A = window.__app
+    try { localStorage.removeItem('po.chatPct'); localStorage.removeItem('po.logFont') } catch {}
+    A.setFold(false); A.pickByName(O.roster[0].name); await wait(700)
+    const lay = document.querySelector('.layout'), chat = $('.chat'), grip = $('#grip')
+    const 비율 = () => Math.round(chat.getBoundingClientRect().width / lay.getBoundingClientRect().width * 100)
+    const 세로 = matchMedia('(max-width: 860px)').matches
+
+    ok('끌 수 있는 손잡이가 있다', !!grip)
+    if (!세로) ok('기록창이 기본 절반이다', Math.abs(비율() - 50) <= 2, `${비율()}%`)
+    else results.push({ name: '기록창 기본 절반 (세로로 나뉜 화면)', ok: true, detail: 'skip' })
+
+    if (grip && !세로) {
+      const gr = grip.getBoundingClientRect()
+      const ev = (t, x, target) => target.dispatchEvent(new PointerEvent(t, {
+        pointerId: 1, bubbles: true, cancelable: true, clientX: x, clientY: gr.top + 40,
+        isPrimary: true, pointerType: 'mouse' }))
+      ev('pointerdown', gr.left + 5, grip)
+      // 손잡이는 11px 이라 조금만 빨리 움직여도 커서가 벗어난다 —
+      // 창에서도 받아야 끌기가 안 끊긴다
+      ev('pointermove', gr.left - 200, window); await wait(120)
+      const 중간 = 비율()
+      ev('pointermove', gr.left - 300, window)
+      ev('pointerup', gr.left - 300, window); await wait(200)
+      ok('손잡이 밖으로 나가도 계속 끌린다', 중간 > 52, `${중간}%`)
+      ok('끌면 넓이가 바뀐다', 비율() > 중간 - 1, `${비율()}%`)
+      ok('끈 넓이가 저장된다', !!localStorage.getItem('po.chatPct'))
+      grip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await wait(250)
+      ok('두 번 누르면 기본으로 돌아온다', Math.abs(비율() - 50) <= 2, `${비율()}%`)
+    }
+
+    // 글씨 크기
+    const log = $('#log')
+    const 크기 = () => parseFloat(getComputedStyle(log).fontSize)
+    const btns = [...document.querySelectorAll('.chat-head .btn')]
+    const 크게 = btns.find(b => b.textContent === '가＋')
+    const 작게 = btns.find(b => b.textContent === '가－')
+    ok('글씨 크기 버튼이 있다', !!크게 && !!작게)
+    if (크게 && 작게) {
+      const 처음 = 크기()
+      크게.click(); await wait(80)
+      ok('크게 누르면 커진다', 크기() > 처음, `${처음} → ${크기()}`)
+      작게.click(); 작게.click(); await wait(80)
+      ok('작게 누르면 작아진다', 크기() < 처음 + 1, `${크기()}`)
+      for (let i = 0; i < 40; i++) 작게.click()
+      await wait(120)
+      ok('한없이 작아지지 않는다', 크기() >= 12, `${크기()}`)
+      for (let i = 0; i < 60; i++) 크게.click()
+      await wait(120)
+      ok('한없이 커지지 않는다', 크기() <= 24, `${크기()}`)
+      ok('글씨 크기가 저장된다', !!localStorage.getItem('po.logFont'))
+    }
+    try { localStorage.removeItem('po.chatPct'); localStorage.removeItem('po.logFont') } catch {}
   }
 
   // ── 말풍선 ────────────────────────────────────────────
