@@ -330,20 +330,24 @@ window.__uiProbe = async function () {
         const st = 상태들[Number(s.name.slice(2))]
         const px = Math.round((s.x + 10 + cam.x) * O.scale)
         const py = Math.round((s.y + 15 + cam.y) * O.scale)
+        // 깜빡임 주기는 프레임 20 이다. rAF 횟수로 세면 부하가 걸린 화면에서
+        // 한 주기도 못 돌고 끝나 '안 깜빡인다' 로 잘못 잡힌다 — 프레임이 실제로
+        // 세 주기를 돌 때까지 본다 (안 돌면 시간으로 끊는다)
         const l = []
-        for (let i = 0; i < 20; i++) {
+        const f0 = O.frame, t0 = performance.now()
+        while (O.frame - f0 < 60 && performance.now() - t0 < 2000) {
           const d = g2.getImageData(px, py, 1, 1).data
           l.push(Math.round(0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2]))
           await new Promise(r => requestAnimationFrame(r))
         }
-        밝기[st] = { min: Math.min(...l), max: Math.max(...l) }
+        밝기[st] = { min: Math.min(...l), max: Math.max(...l), 돈프레임: Math.round(O.frame - f0) }
       }
       O.setRoster(keep); await wait(200)
       const b = 밝기
       ok('자는 자리는 화면이 꺼져 있다', b.asleep && b.asleep.max < b.idle.min,
          `asleep ${b.asleep?.max} vs idle ${b.idle?.min}`)
       ok('일하는 자리는 화면이 깜빡인다', b.working && b.working.max - b.working.min > 6,
-         `${b.working?.min}~${b.working?.max}`)
+         `${b.working?.min}~${b.working?.max} · ${b.working?.돈프레임}프레임 돎`)
       ok('막힌 자리가 일하는 자리보다 눈에 띈다', b.blocked && b.blocked.max > b.working.max,
          `blocked ${b.blocked?.max} vs working ${b.working?.max}`)
       ok('오류도 깜빡여서 구분된다', b.error && b.error.max - b.error.min > 6,
@@ -639,6 +643,52 @@ window.__uiProbe = async function () {
     ok('읽은 시점이 저장된다', !!localStorage.getItem('po.seen'), localStorage.getItem('po.seen') ?? '')
   } else {
     results.push({ name: '안 읽은 뱃지 (캐릭터 2명 미만)', ok: true, detail: 'skip' })
+  }
+
+  // ── 선택질문 ──────────────────────────────────────────
+  // 질문은 권한 요청과 같은 통로(control_request)로 오지만 성격이 다르다.
+  // 특별 취급을 안 하면 '일하는 중' 인 채로 영영 서 있는 것처럼 보인다
+  if (O.roster.length) {
+    const A = window.__app
+    const c0 = O.roster[0]
+    const 원래 = A.state.roster.map(x => ({ ...x }))
+    const 물음 = {
+      requestId: 'rq_probe',
+      questions: [{ question: '점심 뭐 먹을까?', header: '점심 메뉴', multiSelect: false,
+        options: [{ label: '김밥', description: '빠름' }, { label: '라면', description: '따뜻함' }] }],
+    }
+    A.state.roster = 원래.map(x => x.name === c0.name ? { ...x, state: 'blocked', pendingQuestion: 물음 } : x)
+    A.renderRoster(); await wait(200)
+
+    ok('물어보면 헤더에 뜬다', /물어봅니다/.test($('#alerts').textContent), $('#alerts').textContent.trim())
+    ok('같은 캐릭터가 두 번 안 뜬다',
+       ($('#alerts').textContent.match(new RegExp(c0.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) ?? []).length <= 1,
+       $('#alerts').textContent.trim())
+    ok('뱃지가 숫자 대신 물음표가 된다', !!A.state.roster.find(x => x.name === c0.name)?.pendingQuestion)
+
+    // 기록에 질문 카드가 그려지는가.
+    // 먼저 고르고 서버 새로고침이 끝나기를 기다린 뒤에 넣어야 한다 —
+    // pickByName 이 refreshLog 를 부르고, 돌아온 replayOne 이 기록을 통째로 갈아끼우기 때문에
+    // 순서가 반대면 방금 넣은 항목이 지워진다
+    A.pickByName(c0.name); await wait(900)
+    A.pushLog(c0.name, { type: 'ask', id: 'rq_probe', questions: 물음.questions, at: Date.now() })
+    await wait(300)
+    const card = $('#log').querySelector('.ask')
+    ok('기록에 질문 카드가 그려진다', !!card)
+    if (card) {
+      const opts = card.querySelectorAll('.ask-opt')
+      ok('보기가 버튼으로 나온다', opts.length === 2, `${opts.length}개`)
+      const send = card.querySelector('.ask-foot button')
+      ok('고르기 전에는 보내기가 잠겨 있다', send?.disabled === true)
+      opts[0].click(); await wait(150)
+      ok('보기를 고르면 표시된다', opts[0].classList.contains('on'))
+      ok('고르면 보내기가 풀린다', send?.disabled === false)
+      // 실제로 보내지는 않는다 — 여기서는 서버에 붙은 진짜 캐릭터가 아니다
+    }
+
+    A.state.roster = 원래
+    A.renderRoster(); await wait(200)
+    ok('물음이 사라지면 헤더도 비워진다', !/물어봅니다/.test($('#alerts').textContent), $('#alerts').textContent.trim())
   }
 
   // ── 말풍선 ────────────────────────────────────────────

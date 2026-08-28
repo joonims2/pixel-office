@@ -641,7 +641,9 @@ function renderAlerts() {
 
   // ① 권한을 묻거나 멈춘 캐릭터 — 사람이 답해야 다시 움직인다
   // 오류가 기다림보다 급하므로 앞으로 보낸다 — 눌렀을 때 가는 곳도 이 순서를 따른다
-  const stuck = state.roster.filter(c => c.state === 'blocked' || c.state === 'error')
+  // 물어보는 캐릭터는 아래 '물어봅니다' 알림이 따로 맡는다.
+  // 여기서도 세면 같은 캐릭터가 '✋ 멈춤' 과 '? 물어봅니다' 로 두 번 뜬다
+  const stuck = state.roster.filter(c => (c.state === 'blocked' || c.state === 'error') && !c.pendingQuestion)
     .sort((a, b) => (a.state === 'error' ? 0 : 1) - (b.state === 'error' ? 0 : 1))
   if (stuck.length) {
     const first = stuck[0]
