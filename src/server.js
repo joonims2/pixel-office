@@ -1,4 +1,7 @@
 // 진입점: 정적 서빙 + REST + WebSocket
+import { checkNode } from './node-check.js'
+if (!checkNode()) process.exit(1)
+
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync, rmSync, statSync } from 'node:fs'

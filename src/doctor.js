@@ -19,7 +19,13 @@ console.log('\n픽셀 오피스 점검\n')
 
 // ── 1. claude 실행 파일 ────────────────────────────────
 console.log('클로드 코드')
-console.log(`  ${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? '윈도우' : process.platform} · Node ${process.version}`)
+{
+  const major = Number(process.versions.node.split('.')[0])
+  const plat = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? '윈도우' : process.platform
+  major >= 24 ? ok(`${plat} · Node ${process.version}`)
+    : major >= 22 ? soft(`${plat} · Node ${process.version}`, 'Node 24 이상을 권합니다 — 22 에서는 실험 기능 경고가 뜹니다')
+    : nope(`Node ${process.version} 은 너무 낮습니다`, 'Node 22 이상이 필요합니다 (fs.globSync)')
+}
 {
   const b = claudeBinInfo()
   b.found ? ok(`claude 실행 파일 — ${b.path}`)
