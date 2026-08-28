@@ -67,6 +67,23 @@ export class Roster extends EventEmitter {
     }
   }
 
+  /**
+   * 압축으로 갈아탄 세션을 이어받는다.
+   * 깨어 있으면 옛 세션을 물고 있는 프로세스를 먼저 재운다 — 안 그러면
+   * 새 ID 를 적어 놓고도 실제로는 옛 대화를 계속 이어 쓴다.
+   */
+  async setSession(name, sessionId) {
+    const c = this.chars.get(name)
+    if (!c) throw new Error(`캐릭터가 없습니다: ${name}`)
+    if (!sessionId) throw new Error('세션 ID 가 필요합니다')
+    const wasAwake = c.isAwake
+    if (wasAwake) await c.sleep()
+    c.sessionId = sessionId
+    this.#persist()
+    this.emit('roster', this.list())
+    return true
+  }
+
   setGate(name, gate) {
     const c = this.chars.get(name)
     if (!c) throw new Error(`캐릭터가 없습니다: ${name}`)

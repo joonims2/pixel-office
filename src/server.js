@@ -12,7 +12,7 @@ import { indexSessions, recentFolders } from './sessions.js'
 import { listDirs, safeDir } from './browse.js'
 import { trimEvent } from './logcap.js'
 import { readConversation, transcriptPath, mergeLog } from './transcript.js'
-import { touch as touchAppRecord, backfill as backfillAppRecord } from './app-record.js'
+import { touch as touchAppRecord, backfill as backfillAppRecord, successorOf } from './app-record.js'
 import { STATE_DIR } from './paths.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -190,6 +190,29 @@ function syncLog(who, sessionId) {
   return true
 }
 
+// 맥락이 창을 채우면 클로드가 자동 압축하면서 새 세션 파일로 옮겨간다.
+// 앱은 따라가지만 오피스는 명부의 옛 세션 ID 를 붙잡고 있어서, 같은 캐릭터인 줄 알았던 것이
+// 두 갈래로 갈라진다. 명부를 내보낼 때 '갈아탄 세션이 있다' 를 같이 실어 보낸다.
+// 앱 레코드 27개를 매번 파싱할 이유는 없으니 30초 캐시를 둔다.
+let succCache = { at: 0, map: new Map() }
+function successors() {
+  if (Date.now() - succCache.at < 30_000) return succCache.map
+  const map = new Map()
+  for (const c of roster.list()) {
+    if (!c.sessionId) continue
+    const next = successorOf(c.sessionId)
+    if (next) map.set(c.name, next)
+  }
+  succCache = { at: Date.now(), map }
+  return map
+}
+
+/** 명부에 '갈아탄 세션' 을 붙여 내보낸다 */
+function rosterOut() {
+  const succ = successors()
+  return roster.list().map(c => (succ.has(c.name) ? { ...c, successor: succ.get(c.name) } : c))
+}
+
 /** 명부 전체를 전사 기준으로 맞춘다. 바뀐 게 있으면 알려준다 */
 function syncAllLogs() {
   let changed = false
@@ -249,7 +272,7 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/api/sessions') return json(res, 200, indexSessions())
     if (p === '/api/recent') return json(res, 200, recentFolders())
-    if (p === '/api/roster') return json(res, 200, roster.list())
+    if (p === '/api/roster') return json(res, 200, rosterOut())
     if (p === '/api/browse') {
       return json(res, 200, listDirs(url.searchParams.get('path'), {
         showHidden: url.searchParams.get('hidden') === '1',
@@ -311,7 +334,7 @@ roster.on('event', ev => {
   }
   broadcast({ type: 'event', ...ev })
 })
-roster.on('roster', list => broadcast({ type: 'roster', roster: list }))
+roster.on('roster', () => broadcast({ type: 'roster', roster: rosterOut() }))
 roster.on('usage', u => broadcast({ type: 'usage', usage: u }))
 
 wss.on('connection', (ws, req) => {
@@ -322,7 +345,7 @@ wss.on('connection', (ws, req) => {
   clients.add(ws)
   const c = config.get()
   ws.send(JSON.stringify({ type: 'access', lanEnabled: c.lanEnabled, token: c.token, addresses: lanAddresses(), port: PORT }))
-  ws.send(JSON.stringify({ type: 'roster', roster: roster.list() }))
+  ws.send(JSON.stringify({ type: 'roster', roster: rosterOut() }))
   ws.send(JSON.stringify({ type: 'seats', def: c.seats, byCwd: c.seatsByCwd }))
   ws.send(JSON.stringify({ type: 'usage', usage: roster.usage }))
   // 앱·터미널에서 한 대화를 전사에서 끌어오고, 밀린 앱 날짜도 같이 채운다
@@ -395,6 +418,23 @@ wss.on('connection', (ws, req) => {
         }
         // 채팅창을 펼칠 때마다 그 캐릭터만 전사와 다시 맞춘다.
         // 전사 서명(mtime:size)이 그대로면 파일을 읽지도 않아 헛돌지 않는다
+        // 압축으로 갈아탄 세션을 이 캐릭터가 이어받는다.
+        // 자동으로 바꾸지 않는 이유: 옛 갈래에도 오피스가 쌓은 대화가 남아 있을 수 있어서,
+        // 어느 쪽을 이어갈지는 사람이 정해야 한다
+        case 'adoptSession': {
+          const c3 = roster.get(m.who)
+          if (!c3) throw new Error(`없는 캐릭터입니다: ${m.who}`)
+          const next = successorOf(c3.sessionId)
+          if (!next) throw new Error('갈아탄 세션이 없습니다')
+          roster.setSession(m.who, next).then(() => {
+            succCache = { at: 0, map: new Map() }
+            syncSig.delete(m.who)
+            syncLog(m.who, next)
+            broadcast({ type: 'roster', roster: rosterOut() })
+            broadcast({ type: 'replayOne', who: m.who, log: logs.get(m.who) ?? [] })
+          }).catch(fail)
+          break
+        }
         case 'refreshLog': {
           const c2 = roster.get(m.who)
           if (!c2) break

@@ -55,3 +55,44 @@ test('lastActivityAt 이 숫자가 아니면 손대지 않는다', async () => {
   assert.equal(touch(null), false, 'sessionId 가 없으면 아무것도 안 한다')
   assert.equal(touch('없는-세션-아이디-xxxx'), false, '기록이 없으면 만들지 않는다')
 })
+
+// ── 압축으로 갈아탄 세션 따라가기 ──────────────────────────
+// 맥락이 창을 채우면 클로드가 자동 압축하면서 새 세션 파일로 옮겨간다.
+// 앱은 따라가지만 오피스는 명부의 옛 세션 ID 를 붙잡고 있어서, 같은 캐릭터인 줄 알았던 것이
+// 두 갈래로 갈라져 각자 흘러간다 (실측: auto sns 가 08-26 18:04 압축 뒤 이틀을 따로 흘렀다)
+test('압축으로 갈아탄 세션을 찾는다', async () => {
+  const { followChain } = await import('../src/app-record.js')
+  const recs = [
+    { cliSessionId: 'B', priorCliSessionIds: ['A'] },
+    { cliSessionId: 'Z', priorCliSessionIds: [] },
+  ]
+  assert.equal(followChain(recs, 'A'), 'B')
+  assert.equal(followChain(recs, 'B'), null, '이미 최신이면 안 바꾼다')
+  assert.equal(followChain(recs, '없는것'), null)
+})
+
+test('여러 번 갈아탔으면 끝까지 따라간다', async () => {
+  const { followChain } = await import('../src/app-record.js')
+  const recs = [
+    { cliSessionId: 'B', priorCliSessionIds: ['A'] },
+    { cliSessionId: 'C', priorCliSessionIds: ['B'] },
+    { cliSessionId: 'D', priorCliSessionIds: ['C'] },
+  ]
+  assert.equal(followChain(recs, 'A'), 'D')
+})
+
+test('사슬이 고리를 이뤄도 안 돈다', async () => {
+  const { followChain } = await import('../src/app-record.js')
+  const recs = [
+    { cliSessionId: 'B', priorCliSessionIds: ['A'] },
+    { cliSessionId: 'A', priorCliSessionIds: ['B'] },   // 서로를 가리킨다
+  ]
+  assert.equal(followChain(recs, 'A'), 'B', '한 바퀴에서 멈춰야 한다')
+})
+
+test('priorCliSessionIds 가 없거나 모양이 달라도 안 터진다', async () => {
+  const { followChain } = await import('../src/app-record.js')
+  assert.equal(followChain([{ cliSessionId: 'B' }], 'A'), null)
+  assert.equal(followChain([{ cliSessionId: 'B', priorCliSessionIds: 'A' }], 'A'), null)
+  assert.equal(followChain([], 'A'), null)
+})

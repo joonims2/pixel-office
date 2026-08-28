@@ -82,3 +82,44 @@ export function backfill(cliSessionId) {
     return false
   }
 }
+
+/**
+ * 이 세션이 갈아탄 뒤 세션을 찾는다.
+ *
+ * 맥락이 창을 채우면 클로드가 자동으로 요약하고 **새 세션 파일로 옮겨간다**
+ * (실측: 08-26 18:04, preTokens 1,000,533 → 새 세션 36d059ae 의 첫 줄이 압축 요약).
+ * 앱은 새 세션을 따라가지만 오피스는 명부에 적힌 옛 세션 ID 를 계속 붙잡는다.
+ * 그러면 같은 캐릭터인 줄 알았던 것이 실은 두 갈래로 갈라져 각자 흘러간다.
+ *
+ * 앱 레코드가 priorCliSessionIds 로 그 사슬을 들고 있으므로 그걸 거슬러 찾는다.
+ * 여러 번 갈아탔을 수 있으니 더 못 갈 때까지 따라간다.
+ */
+export function successorOf(cliSessionId) {
+  if (!cliSessionId) return null
+  let files = []
+  try { files = globSync(RECORDS) } catch { return null }
+  const recs = []
+  for (const path of files) {
+    try { recs.push(JSON.parse(readFileSync(path, 'utf8'))) } catch {}
+  }
+  return followChain(recs, cliSessionId)
+}
+
+/**
+ * 레코드 목록에서 사슬을 끝까지 따라간다. 여러 번 갈아탔을 수 있다.
+ * 앱 폴더를 안 읽으므로 이 규칙만 따로 검사할 수 있다.
+ */
+export function followChain(recs, cliSessionId) {
+  const step = id => recs.find(r => Array.isArray(r.priorCliSessionIds)
+    && r.priorCliSessionIds.includes(id))?.cliSessionId ?? null
+
+  let cur = cliSessionId
+  const seen = new Set([cur])
+  for (;;) {
+    const next = step(cur)
+    if (!next || seen.has(next)) break     // 고리가 생겨도 안 돌게
+    seen.add(next)
+    cur = next
+  }
+  return cur === cliSessionId ? null : cur
+}

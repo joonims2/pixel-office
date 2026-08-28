@@ -514,7 +514,21 @@ function renderAlerts() {
       () => pickByName(first.name))
   }
 
-  // ② 구독 한도 — 60% 넘을 때만 나온다. 그 아래는 알 필요가 없다
+  // ② 압축으로 세션이 갈아탄 캐릭터.
+  // 맥락이 창을 채우면 클로드가 새 세션 파일로 옮겨가는데, 오피스가 옛 세션을 붙잡고 있으면
+  // 앱에서 하는 대화와 오피스가 하는 대화가 서로 다른 갈래로 갈라진다
+  const 갈아탐 = state.roster.filter(c => c.successor)
+  if (갈아탐.length) {
+    const f = 갈아탐[0]
+    chip('warn',
+      갈아탐.length === 1 ? `⇄ ${f.name} 세션 갈아탐` : `⇄ ${갈아탐.length}명 세션 갈아탐`,
+      갈아탐.map(c => `${c.name} — 압축으로 새 세션(${c.successor.slice(0, 8)})으로 넘어갔습니다.\n`
+        + '오피스는 아직 옛 세션을 보고 있어 앱에서 한 대화가 안 보입니다.').join('\n')
+        + '\n눌러서 그 캐릭터로 이동',
+      () => pickByName(f.name))
+  }
+
+  // ③ 구독 한도 — 60% 넘을 때만 나온다. 그 아래는 알 필요가 없다
   const u = state.usage
   if (u?.fiveHour != null && u.fiveHour > 0.6) {
     const pct = (u.fiveHour * 100).toFixed(0)
@@ -577,6 +591,13 @@ function renderHead() {
     head.append(m)
   }
 
+  if (c.successor) {
+    const w = el('span', null, '⇄ 세션 갈아탐')
+    w.style.color = 'var(--warn)'
+    w.title = `압축으로 새 세션(${c.successor.slice(0, 8)})으로 넘어갔습니다.\n`
+      + '오피스는 아직 옛 세션을 보고 있어서, 앱에서 한 대화가 여기 안 보입니다.'
+    head.append(w)
+  }
   if (c.permissionMode && c.permissionMode !== 'auto') head.append(el('span', null, `🔒${c.permissionMode}`))
   {
     // 무엇의 몇 퍼센트인지 밝힌다. 예전엔 그냥 '한도 4.0%' 였다
@@ -591,6 +612,21 @@ function renderHead() {
   if (c.queued) head.append(el('span', null, `보낼 말 ${c.queued}개 대기`))
 
   const acts = el('div', 'acts')
+  if (c.successor) {
+    const b = el('button', 'btn on', '새 세션 이어받기')
+    b.title = '압축으로 갈아탄 세션을 이 캐릭터가 이어받습니다.\n'
+      + '옛 세션의 대화는 파일에 그대로 남지만, 앞으로는 새 세션을 이어갑니다.\n'
+      + '깨어 있으면 잠깐 재웠다가 새 세션으로 다시 띄웁니다.'
+    b.onclick = async () => {
+      const ok = await confirmBox(
+        `${c.name} — 새 세션 이어받기`,
+        `압축으로 새 세션(${c.successor.slice(0, 8)})으로 넘어갔습니다.\n`
+        + '이어받으면 앱에서 한 대화가 여기 보이고, 앞으로는 새 세션을 이어갑니다.\n\n'
+        + '옛 세션에 오피스가 쌓은 대화는 파일에 남지만 더는 이어가지 않습니다.')
+      if (ok) send({ type: 'adoptSession', who: c.name })
+    }
+    acts.append(b)
+  }
   const bSleep = el('button', 'btn', c.state === 'asleep' ? '깨움' : '재움')
   bSleep.onclick = () => send({ type: c.state === 'asleep' ? 'wake' : 'sleep', who: c.name })
   const bName = el('button', 'btn', '이름')
