@@ -215,3 +215,26 @@ test('쫓아낸 원격이 닫기 프레임을 무시해도 명령이 안 먹는�
   try { r.ws.terminate() } catch {}
   await c.close(); await S.stop()
 })
+
+test('재시작해도 암호와 좌석 배치가 그대로다', async () => {
+  // 암호가 재시작마다 바뀌면 다른 기기가 매번 새 주소를 받아야 한다.
+  // config.get() 은 파일을 못 읽으면 조용히 새 암호를 만들므로, 저장이 깨지면 이렇게 샌다
+  const S = await new TestServer().start()
+  const c = await S.connect()
+  c.send({ type: 'access', lanEnabled: true })
+  await c.until(m => m.type === 'access' && m.lanEnabled === true)
+  c.send({ type: 'seats', cwd: '/tmp/어떤폴더', seats: 9 })
+  await new Promise(r => setTimeout(r, 300))
+  const before = await S.json('/api/access')
+  await c.close()
+
+  await S.restart()
+  const after = await S.json('/api/access')
+  assert.equal(after.token, before.token, '재시작으로 암호가 바뀌면 안 된다')
+  assert.equal(after.lanEnabled, true, '외부 접속 설정도 남아야 한다')
+
+  const c2 = await S.connect()
+  const seats = await c2.until(m => m.type === 'seats', 4000)
+  assert.equal(seats.byCwd?.['/tmp/어떤폴더'], 9, '폴더별 좌석 배치도 남아야 한다')
+  await c2.close(); await S.stop()
+})
