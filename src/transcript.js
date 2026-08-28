@@ -4,9 +4,72 @@ import { globSync, statSync, openSync, readSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
+import { normalize } from './protocol.js'
 
 const PROJECTS = join(homedir(), '.claude', 'projects')
 const POLL_MS = 700
+
+/** 전사 파일 경로 — 폴더 이름이 손실 인코딩이라 세션 ID 로만 찾는다 */
+export function transcriptPath(sessionId) {
+  try { return globSync(join(PROJECTS, '*', `${sessionId}.jsonl`))[0] ?? null } catch { return null }
+}
+
+// 전사에서 가져올 이벤트. thinking·queue 는 로그에 안 남긴다.
+// error 는 일부러 뺐다 — 오피스가 스스로 내는 오류(프로세스 사망 등)는 전사에 없으므로
+// 전사로 갈아끼우면 그게 지워진다. 오류는 오피스 쪽 기록을 그대로 둔다.
+const CONV = new Set(['text', 'tool', 'toolResult', 'sent'])
+
+/**
+ * 전사 줄 하나 → 로그 이벤트들.
+ * 전사 엔트리는 stream-json 메시지와 모양이 같아서 normalize 가 그대로 먹는다 (실측 확인).
+ * 사용자 발화는 normalize 가 'echo' 로 내보내는데, 로그에서는 우리가 보낸 것과
+ * 같은 취급이라 'sent' 로 바꾼다.
+ */
+export function rowToEvents(o) {
+  const peer = toEvent(o)
+  if (peer) return [{ ...peer, at: stamp(o) }]
+  let evs = []
+  try { evs = normalize(o) ?? [] } catch { return [] }
+  const at = stamp(o)
+  return evs
+    .map(e => (e.kind === 'echo' ? { ...e, kind: 'sent' } : e))
+    .filter(e => CONV.has(e.kind))
+    .map(e => ({ ...e, at }))
+}
+
+const stamp = o => (o.timestamp ? Date.parse(o.timestamp) || null : null)
+
+/**
+ * 전사 파일 꼬리에서 대화를 읽어 온다.
+ * 앱·터미널에서 한 대화도 여기 다 들어 있다 — 오피스가 이 파일을 안 읽고 있었을 뿐이다.
+ * 6MB 넘는 파일이 흔하므로 끝에서 maxBytes 만 읽고, 첫 줄은 잘렸을 수 있으니 버린다.
+ */
+export function readConversation(sessionId, { maxBytes = 512 * 1024, limit = 400 } = {}) {
+  const path = transcriptPath(sessionId)
+  if (!path) return []
+  let fd, out = []
+  try {
+    fd = openSync(path, 'r')
+    const size = statSync(path).size
+    const from = Math.max(0, size - maxBytes)
+    const len = size - from
+    const buf = Buffer.alloc(len)
+    const n = readSync(fd, buf, 0, len, from)
+    const lines = buf.subarray(0, n).toString('utf8').split('\n')
+    if (from > 0) lines.shift()            // 중간에서 잘린 첫 줄
+    for (const line of lines) {
+      if (!line.trim()) continue
+      let o
+      try { o = JSON.parse(line) } catch { continue }
+      out.push(...rowToEvents(o))
+    }
+  } catch {
+    return []
+  } finally {
+    if (fd !== undefined) try { closeSync(fd) } catch {}
+  }
+  return out.slice(-limit)
+}
 
 export class TranscriptTail extends EventEmitter {
   constructor(sessionId) {

@@ -149,6 +149,27 @@ const recs = globSync(join(homedir(),
   'Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json'))
 recs.length ? ok(`앱 세션 레코드 ${recs.length}개`) : soft('앱 세션 제목을 못 읽습니다')
 
+// 앱 목록의 '마지막 활동' 을 우리가 갱신한다. 앱이 형식을 바꾸면 조용히 안 먹으므로
+// 여기서 모양을 확인한다 — 필요한 건 cliSessionId(세션 짝짓기)와 lastActivityAt(숫자) 둘뿐이다
+if (recs.length) {
+  // cliSessionId 가 없는 레코드는 정상이다 — 앱에서 만들었지만 아직 CLI 세션이 안 생긴 것.
+  // 우리가 짝지을 수 있는 레코드만 놓고 형식을 본다
+  let 짝 = 0, 시각 = 0, 턴 = 0
+  for (const r of recs) {
+    try {
+      const d = JSON.parse(readFileSync(r, 'utf8'))
+      if (typeof d.cliSessionId !== 'string') continue
+      짝++
+      if (typeof d.lastActivityAt === 'number') 시각++
+      if (typeof d.completedTurns === 'number') 턴++
+    } catch {}
+  }
+  if (!짝) soft('CLI 세션과 짝지어진 앱 레코드가 없습니다', '앱에서 대화를 한 번 해보면 생깁니다')
+  else if (시각 === 짝) ok(`앱 레코드 형식 그대로 — 짝 ${짝}개, 날짜 갱신 가능${턴 === 짝 ? ' (턴 수도)' : ''}`)
+  else nope(`앱 레코드에 lastActivityAt 이 없습니다 (${시각}/${짝})`,
+            'src/app-record.js 가 날짜를 못 올립니다. 앱 목록이 옛 날짜로 멈춥니다')
+}
+
 // ── 6. 우리 쪽 자산 ────────────────────────────────────
 console.log('\n프로젝트 자산')
 for (const f of ['public/assets/kenney-indoor/tiles.png', 'public/assets/kenney-char/tiles.png',

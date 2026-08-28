@@ -7,12 +7,13 @@
 import { mkdirSync, openSync, writeSync, fsyncSync, closeSync, renameSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-export function writeJson(file, value) {
+/** compact 는 남의 앱 파일을 되쓸 때 쓴다 — 형식을 바꾸면 그쪽이 놀란다 */
+export function writeJson(file, value, { compact = false } = {}) {
   mkdirSync(dirname(file), { recursive: true })
   const tmp = `${file}.tmp`
   const fd = openSync(tmp, 'w')
   try {
-    writeSync(fd, JSON.stringify(value, null, 2), null, 'utf8')
+    writeSync(fd, compact ? JSON.stringify(value) : JSON.stringify(value, null, 2), null, 'utf8')
     fsyncSync(fd)
   } finally {
     closeSync(fd)

@@ -123,6 +123,14 @@ function connect() {
       }
       renderLog()
     }
+    // 앱·터미널에서 한 대화를 전사에서 끌어와 그 캐릭터 기록만 다시 깐다.
+    // 이 캐릭터 기록만 갈아끼우고 다른 캐릭터 건 그대로 둔다
+    else if (m.type === 'replayOne') {
+      state.logs.set(m.who, [])
+      state.tools.clear()          // 전체 replay 와 같게 — 노드는 renderLog 가 다시 만든다
+      for (const ev of m.log ?? []) replayOne(m.who, ev)
+      if (state.active === m.who) renderLog()
+    }
     else if (m.type === 'youAre') { office.setGuests(office.guests, m.id); sendPresence(true) }
     else if (m.type === 'guests') { office.setGuests(m.guests, null); renderGuestCount() }
     else if (m.type === 'renamed') { applyRename(m.from, m.to) }

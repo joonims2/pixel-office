@@ -1,7 +1,7 @@
 // 진입점: 정적 서빙 + REST + WebSocket
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
-import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync, rmSync, statSync } from 'node:fs'
 import { join, extname, dirname, normalize as normPath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
@@ -11,6 +11,8 @@ import * as config from './config.js'
 import { indexSessions, recentFolders } from './sessions.js'
 import { listDirs, safeDir } from './browse.js'
 import { trimEvent } from './logcap.js'
+import { readConversation, transcriptPath } from './transcript.js'
+import { touch as touchAppRecord } from './app-record.js'
 import { STATE_DIR } from './paths.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -72,6 +74,19 @@ function pushGuests() {
 }
 setInterval(() => { if (reapGuests()) pushGuests() }, 10_000)
 
+// 자는 동안 앱·터미널에서 한 대화를 주기적으로 끌어온다.
+// 깨어 있을 때는 자기 stdout 이 이미 실시간이라 굳이 건드리지 않는다 —
+// 전사 서명(mtime:size)이 안 바뀌면 파일을 읽지도 않으므로 비용은 stat 두 번뿐이다.
+setInterval(() => {
+  if (!clients.size) return
+  for (const c of roster.list()) {
+    if (c.state !== 'asleep') continue
+    if (syncLog(c.name, c.sessionId)) {
+      broadcast({ type: 'replayOne', who: c.name, log: logs.get(c.name) ?? [] })
+    }
+  }
+}, 4000)
+
 // 새로고침·서버 재시작 후에도 대화가 남도록 캐릭터별 이벤트를 보관한다.
 // 메모리 링버퍼 + 디스크 append.
 const LOG_CAP = 600
@@ -112,7 +127,8 @@ function loadLogs() {
 function remember(ev) {
   if (!ev.who) return
   if (!KEEP.has(ev.kind)) return
-  const kept = trimEvent(ev)
+  // 시각이 없으면 전사에서 읽어온 대화와 섞을 수가 없다
+  const kept = { ...trimEvent(ev), at: ev.at ?? Date.now() }
   const arr = logs.get(ev.who) ?? []
   arr.push(kept)
   if (arr.length > LOG_CAP) arr.splice(0, arr.length - LOG_CAP)
@@ -145,9 +161,52 @@ function renameLogs(from, to) {
   } catch {}
 }
 
+// 전사에는 있고 오피스에는 없는 대화 — 앱·터미널에서 한 말이 여기 해당한다.
+// 오피스 로그는 여태 자기가 띄운 프로세스의 stdout 만 봤기 때문에,
+// 같은 세션이라도 다른 데서 한 말은 파일에만 있고 화면에는 영영 안 나왔다.
+const CONV_KINDS = new Set(['text', 'tool', 'toolResult', 'sent', 'peerMessage', 'channelMessage'])
+const syncSig = new Map()   // who -> 전사 파일 서명 (안 바뀌었으면 다시 안 읽는다)
+
+/**
+ * 캐릭터의 대화 기록을 전사 파일 기준으로 다시 맞춘다.
+ * 대화는 전사가 진실이고, 권한 요청·게이트·오류처럼 전사에 없는 것만 오피스 기록을 남긴다.
+ */
+function syncLog(who, sessionId) {
+  if (!sessionId) return false
+  const path = transcriptPath(sessionId)
+  if (!path) return false
+  let sig
+  try { const st = statSync(path); sig = `${st.mtimeMs}:${st.size}` } catch { return false }
+  if (syncSig.get(who) === sig) return false
+  syncSig.set(who, sig)
+
+  const conv = readConversation(sessionId).map(e => ({ ...e, who }))
+  if (!conv.length) return false
+  const mine = (logs.get(who) ?? []).filter(e => !CONV_KINDS.has(e.kind))
+  const merged = [...conv, ...mine]
+    .sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+    .slice(-LOG_CAP)
+  logs.set(who, merged)
+  try {
+    writeFileSync(logFile(who), merged.map(e => JSON.stringify(e)).join('\n') + '\n')
+    appended.set(who, merged.length)
+  } catch {}
+  return true
+}
+
+/** 명부 전체를 전사 기준으로 맞춘다. 바뀐 게 있으면 알려준다 */
+function syncAllLogs() {
+  let changed = false
+  for (const c of roster.list()) {
+    if (syncLog(c.name, c.sessionId)) changed = true
+  }
+  return changed
+}
+
 function forgetLogs(who) {
   logs.delete(who)
   appended.delete(who)
+  syncSig.delete(who)
   try { rmSync(logFile(who), { force: true }) } catch {}
 }
 const KEEP = new Set(['text', 'tool', 'toolResult', 'peerMessage', 'channelMessage', 'sent', 'error', 'permissionRequest', 'permissionResolved', 'gateBlocked', 'gateGaveUp', 'charNote', 'retry', 'compacted', 'usageCapped'])
@@ -246,7 +305,16 @@ function evictRemote(code, why) {
   pushGuests()
 }
 
-roster.on('event', ev => { remember(ev); broadcast({ type: 'event', ...ev }) })
+roster.on('event', ev => {
+  remember(ev)
+  // 턴이 끝나면 앱 목록의 '마지막 활동' 도 올려 준다. 안 그러면 오피스로만 돌린 세션이
+  // 앱에서는 몇 주 전 날짜로 멈춰 있어서 목록에서 찾을 수가 없다
+  if (ev.kind === 'result') {
+    const c = roster.get(ev.who)
+    if (c?.sessionId) touchAppRecord(c.sessionId, { turn: true })
+  }
+  broadcast({ type: 'event', ...ev })
+})
 roster.on('roster', list => broadcast({ type: 'roster', roster: list }))
 roster.on('usage', u => broadcast({ type: 'usage', usage: u }))
 
@@ -261,6 +329,7 @@ wss.on('connection', (ws, req) => {
   ws.send(JSON.stringify({ type: 'roster', roster: roster.list() }))
   ws.send(JSON.stringify({ type: 'seats', def: c.seats, byCwd: c.seatsByCwd }))
   ws.send(JSON.stringify({ type: 'usage', usage: roster.usage }))
+  syncAllLogs()   // 앱·터미널에서 한 대화를 전사에서 끌어온다
   ws.send(JSON.stringify({ type: 'replay', logs: Object.fromEntries(logs) }))
 
   const id = `g${++guestSeq}`

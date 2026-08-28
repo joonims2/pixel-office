@@ -4,3 +4,4 @@ state/
 .DS_Store
 _testbed/
 .tmp-test-*
+.tmp-e2e-*
