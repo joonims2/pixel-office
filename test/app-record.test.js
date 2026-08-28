@@ -56,11 +56,13 @@ test('lastActivityAt 이 숫자가 아니면 손대지 않는다', async () => {
   assert.equal(touch('없는-세션-아이디-xxxx'), false, '기록이 없으면 만들지 않는다')
 })
 
-// ── 압축으로 갈아탄 세션 따라가기 ──────────────────────────
-// 맥락이 창을 채우면 클로드가 자동 압축하면서 새 세션 파일로 옮겨간다.
-// 앱은 따라가지만 오피스는 명부의 옛 세션 ID 를 붙잡고 있어서, 같은 캐릭터인 줄 알았던 것이
-// 두 갈래로 갈라져 각자 흘러간다 (실측: auto sns 가 08-26 18:04 압축 뒤 이틀을 따로 흘렀다)
-test('압축으로 갈아탄 세션을 찾는다', async () => {
+// ── 옮겨간 세션 따라가기 ───────────────────────────────────
+// 대화를 다시 이어받으면(앱에서 다시 열기 등) 새 세션 파일이 생긴다.
+// 압축이 원인처럼 보이지만 아니다 — 압축은 같은 파일 안에서 처리된다.
+// (실측: b48692a6 은 2852줄째에 압축하고도 969줄을 같은 파일에 더 썼고,
+//  새 파일은 그 마지막 대화 25초 뒤에 생겼다)
+// 앱은 새 세션을 따라가지만 오피스는 옛 세션 ID 를 붙잡아 두 갈래로 갈라진다.
+test('옮겨간 세션을 찾는다', async () => {
   const { followChain } = await import('../src/app-record.js')
   const recs = [
     { cliSessionId: 'B', priorCliSessionIds: ['A'] },
@@ -71,7 +73,7 @@ test('압축으로 갈아탄 세션을 찾는다', async () => {
   assert.equal(followChain(recs, '없는것'), null)
 })
 
-test('여러 번 갈아탔으면 끝까지 따라간다', async () => {
+test('여러 번 옮겼으면 끝까지 따라간다', async () => {
   const { followChain } = await import('../src/app-record.js')
   const recs = [
     { cliSessionId: 'B', priorCliSessionIds: ['A'] },

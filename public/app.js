@@ -514,15 +514,15 @@ function renderAlerts() {
       () => pickByName(first.name))
   }
 
-  // ② 압축으로 세션이 갈아탄 캐릭터.
-  // 맥락이 창을 채우면 클로드가 새 세션 파일로 옮겨가는데, 오피스가 옛 세션을 붙잡고 있으면
+  // ② 대화가 새 세션으로 옮겨간 캐릭터.
+  // 앱에서 대화를 다시 이어받으면 새 세션 파일로 옮겨가는데, 오피스가 옛 세션을 붙잡고 있으면
   // 앱에서 하는 대화와 오피스가 하는 대화가 서로 다른 갈래로 갈라진다
-  const 갈아탐 = state.roster.filter(c => c.successor)
-  if (갈아탐.length) {
-    const f = 갈아탐[0]
+  const 옮겨감 = state.roster.filter(c => c.successor)
+  if (옮겨감.length) {
+    const f = 옮겨감[0]
     chip('warn',
-      갈아탐.length === 1 ? `⇄ ${f.name} 세션 갈아탐` : `⇄ ${갈아탐.length}명 세션 갈아탐`,
-      갈아탐.map(c => `${c.name} — 압축으로 새 세션(${c.successor.slice(0, 8)})으로 넘어갔습니다.\n`
+      옮겨감.length === 1 ? `⇄ ${f.name} 대화가 옮겨감` : `⇄ ${옮겨감.length}명 대화가 옮겨감`,
+      옮겨감.map(c => `${c.name} — 앱에서 이 대화를 이어받아 새 세션(${c.successor.slice(0, 8)})으로 옮겼습니다.\n`
         + '오피스는 아직 옛 세션을 보고 있어 앱에서 한 대화가 안 보입니다.').join('\n')
         + '\n눌러서 그 캐릭터로 이동',
       () => pickByName(f.name))
@@ -592,9 +592,9 @@ function renderHead() {
   }
 
   if (c.successor) {
-    const w = el('span', null, '⇄ 세션 갈아탐')
+    const w = el('span', null, '⇄ 대화가 옮겨감')
     w.style.color = 'var(--warn)'
-    w.title = `압축으로 새 세션(${c.successor.slice(0, 8)})으로 넘어갔습니다.\n`
+    w.title = `앱에서 이 대화를 이어받아 새 세션(${c.successor.slice(0, 8)})으로 옮겼습니다.\n`
       + '오피스는 아직 옛 세션을 보고 있어서, 앱에서 한 대화가 여기 안 보입니다.'
     head.append(w)
   }
@@ -614,13 +614,13 @@ function renderHead() {
   const acts = el('div', 'acts')
   if (c.successor) {
     const b = el('button', 'btn on', '새 세션 이어받기')
-    b.title = '압축으로 갈아탄 세션을 이 캐릭터가 이어받습니다.\n'
+    b.title = '앱이 옮겨간 새 세션을 이 캐릭터가 이어받습니다.\n'
       + '옛 세션의 대화는 파일에 그대로 남지만, 앞으로는 새 세션을 이어갑니다.\n'
       + '깨어 있으면 잠깐 재웠다가 새 세션으로 다시 띄웁니다.'
     b.onclick = async () => {
       const ok = await confirmBox(
         `${c.name} — 새 세션 이어받기`,
-        `압축으로 새 세션(${c.successor.slice(0, 8)})으로 넘어갔습니다.\n`
+        `앱에서 이 대화를 이어받아 새 세션(${c.successor.slice(0, 8)})으로 옮겼습니다.\n`
         + '이어받으면 앱에서 한 대화가 여기 보이고, 앞으로는 새 세션을 이어갑니다.\n\n'
         + '옛 세션에 오피스가 쌓은 대화는 파일에 남지만 더는 이어가지 않습니다.')
       if (ok) send({ type: 'adoptSession', who: c.name })
