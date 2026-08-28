@@ -595,6 +595,52 @@ window.__uiProbe = async function () {
     ok('캔버스 뒤 바탕이 검정이 아니다', lum > 20, `${bg} (밝기 ${Math.round(lum)})`)
   }
 
+  // ── 안 읽은 답변 뱃지 ──────────────────────────────────
+  // 말풍선은 6초면 사라진다. 자리를 비운 사이에 답이 왔는지 알 길이 없어서
+  // 답한 줄도 모르고 계속 기다리게 된다
+  if (O.roster.length >= 2) {
+    const A = window.__app
+    const [갑, 을] = O.roster
+    try { localStorage.removeItem('po.seen') } catch {}
+    // 둘 다 읽은 상태로 맞춘다
+    A.pickByName(갑.name); await wait(400)
+    A.pickByName(을.name); await wait(400)
+    A.pickByName(갑.name); await wait(400)
+    const 셈 = n => O.unread?.get(n) ?? 0
+    ok('보고 있는 캐릭터는 뱃지가 없다', 셈(갑.name) === 0, `${셈(갑.name)}`)
+
+    // 안 보고 있는 캐릭터에게 답이 오면 뱃지가 는다
+    const 전 = 셈(을.name)
+    A.pushLog(을.name, { type: 'ai', text: '뱃지 검사용 답변 1', at: Date.now() })
+    A.pushLog(을.name, { type: 'ai', text: '뱃지 검사용 답변 2', at: Date.now() + 1 })
+    A.renderUnread(); await wait(200)
+    ok('답이 오면 뱃지 수가 는다', 셈(을.name) === 전 + 2, `${전} → ${셈(을.name)}`)
+    ok('보고 있는 캐릭터는 그대로 0 이다', 셈(갑.name) === 0, `${셈(갑.name)}`)
+
+    // 그 캐릭터 기록을 펼치면 사라진다
+    A.pickByName(을.name); await wait(500)
+    ok('기록을 펼치면 그 캐릭터 뱃지가 사라진다', 셈(을.name) === 0, `${셈(을.name)}`)
+
+    // 접어 두면 읽음 처리가 안 된다 — 안 보이니까
+    window.__app.setFold(true); await wait(300)
+    A.pushLog(을.name, { type: 'ai', text: '접힌 채로 온 답변', at: Date.now() })
+    A.renderUnread(); await wait(200)
+    ok('기록창을 접어 두면 답이 와도 읽음이 아니다', 셈(을.name) === 1, `${셈(을.name)}`)
+    window.__app.setFold(false); await wait(400)
+    ok('다시 펴면 사라진다', 셈(을.name) === 0, `${셈(을.name)}`)
+
+    // 서브에이전트가 낸 글은 안 센다
+    A.pickByName(갑.name); await wait(400)
+    A.pushLog(을.name, { type: 'ai', text: '서브에이전트 글', parent: 'tu_1', at: Date.now() })
+    A.renderUnread(); await wait(200)
+    ok('서브에이전트 글은 안 센다', 셈(을.name) === 0, `${셈(을.name)}`)
+
+    // 봤다는 사실이 저장된다 — 새로고침해도 안 살아난다
+    ok('읽은 시점이 저장된다', !!localStorage.getItem('po.seen'), localStorage.getItem('po.seen') ?? '')
+  } else {
+    results.push({ name: '안 읽은 뱃지 (캐릭터 2명 미만)', ok: true, detail: 'skip' })
+  }
+
   // ── 말풍선 ────────────────────────────────────────────
   const office = window.__office
   if (office) {

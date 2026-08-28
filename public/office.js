@@ -127,6 +127,12 @@ export class Office {
   }
 
   setRoster(list) { this.roster = list; this.#fit() }
+
+  /**
+   * 캐릭터별 안 읽은 답변 수. 말풍선은 6초면 사라져서, 자리를 비운 사이에
+   * 답이 왔는지 알 길이 없었다 — 답한 줄도 모르고 계속 기다리게 된다.
+   */
+  setUnread(map) { this.unread = map ?? new Map() }
   /**
    * 지금 당장 다시 맞춘다. 기록창을 여닫는 쪽에서 부른다 —
    * ResizeObserver 를 기다리면 한 프레임(약 10ms) 동안 캔버스가 컨테이너보다 작아
@@ -981,6 +987,24 @@ export class Office {
     g.fillRect(left + kw, y + 27, w, h)
     g.fillStyle = this.active === c.name ? t.tagBg : t.tagInk
     lines.forEach((l, i) => g.fillText(l, left + kw + 2, y + 33 + i * 8))
+
+    // 안 읽은 답변 뱃지 — 머리 오른쪽 위. 기록을 펼치면 사라진다
+    const n = this.unread?.get(c.name) ?? 0
+    if (n > 0) {
+      const txt = n > 99 ? '99+' : String(n)
+      g.font = 'bold 7px monospace'
+      const bw = Math.max(9, g.measureText(txt).width + 5)
+      const bx = x + 13, by = y - 7
+      g.fillStyle = t.screenOn
+      g.fillRect(bx, by, bw, 9)
+      // 테두리를 한 겹 둘러 어떤 바닥색 위에서도 뜬다
+      g.strokeStyle = t.tagBg; g.lineWidth = 1
+      g.strokeRect(bx - 0.5, by - 0.5, bw + 1, 10)
+      g.fillStyle = t.tagBg
+      g.textAlign = 'center'
+      g.fillText(txt, bx + bw / 2, by + 7)
+      g.textAlign = 'left'
+    }
 
     // 선택/호버 테두리
     if (this.active === c.name || this.hover === c.name) {

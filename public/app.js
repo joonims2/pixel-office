@@ -170,6 +170,7 @@ function connect() {
         for (const ev of evs) replayOne(who, ev)
       }
       renderLog()
+      renderUnread()   // 기록이 다 깔린 뒤에 세야 한다 — 명부만 왔을 때는 셀 게 없다
     }
     // 앱·터미널에서 한 대화를 전사에서 끌어와 그 캐릭터 기록만 다시 깐다.
     // 이 캐릭터 기록만 갈아끼우고 다른 캐릭터 건 그대로 둔다
@@ -178,6 +179,7 @@ function connect() {
       state.tools.clear()          // 전체 replay 와 같게 — 노드는 renderLog 가 다시 만든다
       for (const ev of m.log ?? []) replayOne(m.who, ev)
       if (state.active === m.who) renderLog()
+      renderUnread()
     }
     else if (m.type === 'youAre') { office.setGuests(office.guests, m.id); sendPresence(true) }
     else if (m.type === 'guests') { office.setGuests(m.guests, null); renderGuestCount() }
@@ -222,6 +224,7 @@ function applyRename(from, to) {
     if (map.has(from)) { map.set(to, map.get(from)); map.delete(from) }
   }
   for (const evs of state.logs.values()) for (const e of evs) if (e.who === from) e.who = to
+  renameSeen(from, to)
   if (state.active === from) state.active = to
   if (state.targets) state.targets = state.targets.map(n => (n === from ? to : n))
   office.renameChar(from, to)
@@ -242,8 +245,9 @@ function onEvent(ev) {
     case 'text':
       state.live.delete(who)
       if (who === state.active) clearLive()
-      pushLog(who, { type: 'ai', text: ev.text, parent: ev.parent })
+      pushLog(who, { type: 'ai', text: ev.text, parent: ev.parent, at: ev.at ?? Date.now() })
       if (!ev.parent) office.bubble(who, ev.text.replace(/\s+/g, ' ').trim())
+      renderUnread()
       break
     case 'tool':
       pushLog(who, { type: 'tool', id: ev.id, name: ev.name, input: ev.input, parent: ev.parent })
@@ -326,7 +330,7 @@ function replayOne(who, ev) {
   const L = logOf(who)
   switch (ev.kind) {
     case 'sent':       L.push({ type: 'me', text: ev.text }); break
-    case 'text':       L.push({ type: 'ai', text: ev.text, parent: ev.parent }); break
+    case 'text':       L.push({ type: 'ai', text: ev.text, parent: ev.parent, at: ev.at ?? null }); break
     case 'tool':       L.push({ type: 'tool', id: ev.id, name: ev.name, input: ev.input, parent: ev.parent }); break
     case 'toolResult': {
       const t = L.find(x => x.type === 'tool' && x.id === ev.id)
@@ -356,6 +360,54 @@ function pushLog(name, entry) {
   if (!name) return
   logOf(name).push(entry)
   if (name === state.active) appendEntry(entry)
+}
+
+// ── 안 읽은 답변 ─────────────────────────────────────────
+// 말풍선은 6초면 사라진다. 자리를 비운 사이에 답이 왔는지 알 길이 없어서
+// 답한 줄도 모르고 계속 기다리게 된다. 캐릭터 옆에 안 읽은 개수를 달아 둔다.
+// 언제까지 봤는지를 저장해 두므로 새로고침해도 안 사라진다.
+let lastSeen = new Map()
+try {
+  const raw = JSON.parse(localStorage.getItem('po.seen') ?? '{}')
+  lastSeen = new Map(Object.entries(raw))
+} catch {}
+
+function saveSeen() {
+  try { localStorage.setItem('po.seen', JSON.stringify(Object.fromEntries(lastSeen))) } catch {}
+}
+
+/** 그 캐릭터의 안 읽은 답변 수 (서브에이전트가 낸 건 세지 않는다) */
+function unreadOf(name) {
+  const since = lastSeen.get(name) ?? 0
+  let n = 0
+  for (const e of logOf(name)) {
+    if (e.type !== 'ai' || e.parent) continue
+    if ((e.at ?? 0) > since) n++
+  }
+  return n
+}
+
+/** 지금 그 캐릭터의 기록이 눈에 보이는가 — 보이면 읽은 것으로 친다 */
+const logVisible = name =>
+  name === state.active && !layout.classList.contains('folded')
+
+/** 보고 있는 캐릭터는 읽음 처리하고, 오피스에 개수를 넘긴다 */
+function renderUnread() {
+  if (state.active && logVisible(state.active)) {
+    const now = Date.now()
+    if ((lastSeen.get(state.active) ?? 0) < now) { lastSeen.set(state.active, now); saveSeen() }
+  }
+  const m = new Map()
+  for (const c of state.roster) {
+    const n = unreadOf(c.name)
+    if (n > 0) m.set(c.name, n)
+  }
+  office.setUnread(m)
+}
+
+/** 이름이 바뀌면 읽은 시점도 따라간다 */
+function renameSeen(from, to) {
+  if (lastSeen.has(from)) { lastSeen.set(to, lastSeen.get(from)); lastSeen.delete(from); saveSeen() }
 }
 
 // ── 로그 렌더 ────────────────────────────────────────────
@@ -475,6 +527,7 @@ function renderLog() {
   // 툴 결과까지 다 채운 뒤에 내려야 진짜 바닥이다
   logStick = true
   requestAnimationFrame(() => toBottom(log))
+  renderUnread()      // 펼쳐서 보고 있으면 여기서 읽음 처리된다
 }
 
 // ── 로스터 → 오피스 ──────────────────────────────────────
@@ -482,6 +535,7 @@ function renderRoster() {
   office.setRoster(state.roster)
   office.setActive(state.active)
   renderAlerts()
+  renderUnread()
 }
 
 /**
@@ -1462,6 +1516,7 @@ function applyFold() {
   // 펼쳐진 채로 보이는 동안에는 앱·터미널에서 한 말도 최신이어야 한다.
   // 여기가 '캐릭터를 골랐다' 와 '창을 폈다' 가 모두 지나가는 길목이다
   if (!on) refreshLog(state.active)
+  renderUnread()      // 접었다 펴는 것도 '봤다/안 봤다' 가 갈리는 자리다
   // 캔버스를 같은 프레임에서 곧바로 맞춘다.
   // ResizeObserver 를 기다리면 한 프레임 동안 캔버스가 컨테이너보다 작아 빈 띠가 스친다
   if (changed) office.refit()
@@ -1509,7 +1564,7 @@ renderPermHelp()
 window.__office = office   // 진단·디버깅용 핸들
 // 헤더 알림처럼 서버 상태가 있어야 나오는 것들을 테스트에서 흔들어 보려면
 // 명부를 갈아 끼울 손잡이가 하나 필요하다
-window.__app = { state, renderRoster, renderHead, renderAlerts, pickByName,
+window.__app = { state, renderRoster, renderHead, renderAlerts, renderUnread, pickByName, pushLog,
   get foldPref() { return foldPref }, setFold }
 renderMode()
 // 근처 캐릭터에서 멀어질 때도 안내를 갱신한다
