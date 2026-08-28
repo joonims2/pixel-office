@@ -400,7 +400,8 @@ export class Office {
     const dpr = Math.min(2, window.devicePixelRatio || 1)
     const cssW = lay.w * lay.scale, cssH = lay.h * lay.scale
     this.scale = lay.scale * dpr
-    if (this.fitSig !== `${cssW}x${cssH}x${dpr}`) {
+    const resized = this.fitSig !== `${cssW}x${cssH}x${dpr}`
+    if (resized) {
       this.fitSig = `${cssW}x${cssH}x${dpr}`
       this.cv.style.width = `${cssW}px`
       this.cv.style.height = `${cssH}px`
@@ -415,6 +416,11 @@ export class Office {
     const m = this.me
     const now = this.#clampToWorld(m.x, m.y); m.x = now.x; m.y = now.y
     const to = this.#clampToWorld(m.tx, m.ty); m.tx = to.x; m.ty = to.y
+
+    // 캔버스 크기를 바꾸면 내용이 지워진다. 다음 rAF 까지 기다리면 한 프레임 동안
+    // 빈 캔버스가 보인다 (뒤 바탕이 비쳐서 사무실이 한 번 번쩍인다).
+    // 크기가 바뀐 그 자리에서 바로 다시 그린다. dt=0 이라 애니메이션은 안 앞당겨진다.
+    if (resized) this.#draw(0)
   }
 
   /** 내 캐릭터를 대표님실 자리로 되돌린다 */

@@ -547,16 +547,24 @@ window.__uiProbe = async function () {
   if (O.roster.length) {
     window.__app.pickByName(O.roster[0].name); await wait(500)
     $('#input').blur(); await wait(150)
+    const g2 = cv.getContext('2d')
     const 재보기 = async () => {
-      const scales = new Set(), gaps = []
+      const scales = new Set(), gaps = [], lum = []
       const t0 = performance.now()
       $('#toggleChat').click()
       while (performance.now() - t0 < 500) {
         scales.add(O.layout.scale)
         gaps.push(cv.parentElement.clientWidth - Math.round(parseFloat(cv.style.width) || 0))
+        // 캔버스 오른쪽 끝 — 크기를 바꾸면 내용이 지워지므로 여기가 먼저 빈다
+        const x = Math.max(0, cv.width - 8)
+        const d = g2.getImageData(x, Math.floor(cv.height * 0.5), 8, 1).data
+        let s = 0
+        for (let i = 0; i < 8; i++) s += 0.299*d[i*4] + 0.587*d[i*4+1] + 0.114*d[i*4+2]
+        lum.push(s / 8)
         await new Promise(r => requestAnimationFrame(r))
       }
-      return { 단계: scales.size, 틈프레임: gaps.filter(g => g > 4).length, 최대틈: Math.max(...gaps) }
+      return { 단계: scales.size, 틈프레임: gaps.filter(g => g > 4).length,
+               최대틈: Math.max(...gaps), 빈프레임: lum.filter(v => v < 20).length }
     }
     const a = await 재보기(); await wait(400)
     const b = await 재보기(); await wait(400)
@@ -577,6 +585,9 @@ window.__uiProbe = async function () {
     // 캔버스가 한 프레임이라도 뒤처지면 그 자리에 빈 띠가 스친다
     ok('캔버스가 컨테이너를 한 프레임도 안 뒤처진다', a.틈프레임 === 0 && b.틈프레임 === 0,
        `접기 ${a.틈프레임}프레임(${a.최대틈}px) · 펴기 ${b.틈프레임}프레임(${b.최대틈}px)`)
+    // 캔버스 크기를 바꾸면 내용이 지워진다. 그 자리에서 다시 안 그리면 한 프레임 번쩍인다
+    ok('여닫는 동안 캔버스가 비는 프레임이 없다', a.빈프레임 === 0 && b.빈프레임 === 0,
+       `접기 ${a.빈프레임}프레임 · 펴기 ${b.빈프레임}프레임`)
     // 캔버스가 못 따라온 자리가 검정이면 검은 띠로 보인다 — 바닥색이어야 한다
     const bg = getComputedStyle(cv.parentElement).backgroundColor
     const m = bg.match(/(\d+), *(\d+), *(\d+)/)
