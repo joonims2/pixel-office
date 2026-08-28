@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/server.js",
     "char": "node src/character.js",
-    "test": "node --test test/protocol.test.js test/args.test.js test/server.test.js test/logs-access.test.js test/browse.test.js test/logcap.test.js test/app-record.test.js test/transcript-sync.test.js",
+    "test": "node --test test/protocol.test.js test/args.test.js test/server.test.js test/logs-access.test.js test/browse.test.js test/logcap.test.js test/app-record.test.js test/transcript-sync.test.js test/guest-session.test.js",
     "start:lan": "HOST=0.0.0.0 node src/server.js",
     "test:e2e": "PO_E2E=1 node --test --test-timeout=300000 test/e2e.test.js",
     "test:all": "npm test && npm run test:ui && npm run test:e2e",

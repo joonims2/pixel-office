@@ -113,7 +113,13 @@ export class TestServer {
           }, ms)
         })
       },
-      close: () => new Promise(r => { ws.once('close', r); ws.close() }),
+      // 이미 닫힌 소켓을 또 닫으면 'close' 가 다시 안 와서 영영 기다린다.
+      // after() 에서 한 번 더 닫는 흔한 모양에 그대로 걸린다
+      close: () => new Promise(r => {
+        if (ws.readyState === 3) return r()          // CLOSED
+        ws.once('close', r)
+        if (ws.readyState !== 2) ws.close()          // CLOSING 이면 기다리기만 한다
+      }),
     }
   }
 }
