@@ -9,9 +9,22 @@ import { normalize } from './protocol.js'
 const PROJECTS = join(homedir(), '.claude', 'projects')
 const POLL_MS = 700
 
-/** 전사 파일 경로 — 폴더 이름이 손실 인코딩이라 세션 ID 로만 찾는다 */
+/**
+ * 전사 파일 경로 — 폴더 이름이 손실 인코딩이라 세션 ID 로만 찾는다.
+ * 같은 세션 ID 가 폴더 두 곳에 있을 수 있다 (한글 폴더가 대시로 뭉개져 갈라진다).
+ * 실측: Instagram Reels 세션이 5.65MB(08-18) 와 5.75MB(08-28) 두 벌로 있었고,
+ * 그냥 [0] 을 집으면 오래된 쪽을 읽어 열흘 전 대화를 최신인 양 보여줬다.
+ * 가장 최근에 쓰인 것이 지금 그 세션이다.
+ */
 export function transcriptPath(sessionId) {
-  try { return globSync(join(PROJECTS, '*', `${sessionId}.jsonl`))[0] ?? null } catch { return null }
+  try {
+    const hits = globSync(join(PROJECTS, `*`, `${sessionId}.jsonl`))
+    if (hits.length <= 1) return hits[0] ?? null
+    return hits
+      .map(p => { try { return { p, at: statSync(p).mtimeMs } } catch { return null } })
+      .filter(Boolean)
+      .sort((a, b) => b.at - a.at)[0]?.p ?? null
+  } catch { return null }
 }
 
 // 전사에서 가져올 이벤트. thinking·queue 는 로그에 안 남긴다.

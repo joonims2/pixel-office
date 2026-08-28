@@ -11,10 +11,11 @@
 //  · 두 필드만 바꾸고 나머지는 원본 그대로 되쓴다
 //  · 앱이 쓰는 압축 JSON 형식을 그대로 지킨다 (round-trip 이 바이트 단위로 같음을 확인함)
 //  · tmp → rename 이라 앱이 반쯤 쓰인 파일을 읽는 일이 없다
-import { globSync, readFileSync } from 'node:fs'
+import { globSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeJson } from './atomic.js'
+import { transcriptPath } from './transcript.js'
 
 const RECORDS = join(homedir(),
   'Library/Application Support/Claude/claude-code-sessions/*/*/local_*.json')
@@ -61,6 +62,22 @@ export function touch(cliSessionId, { at = Date.now(), turn = false } = {}) {
   try {
     writeJson(path, next, { compact: true })
     return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 밀린 날짜를 전사 파일 시각으로 한 번 채운다.
+ * touch() 는 앞으로의 턴만 올리므로, 이미 벌어진 차이(실측 최대 20일)는 그대로 남는다.
+ * 대화 파일이 마지막으로 바뀐 시각이 곧 그 세션의 마지막 활동이다.
+ * 턴 수는 모르므로 건드리지 않는다 — 아는 것만 고친다.
+ */
+export function backfill(cliSessionId) {
+  const path = transcriptPath(cliSessionId)
+  if (!path) return false
+  try {
+    return touch(cliSessionId, { at: statSync(path).mtimeMs })
   } catch {
     return false
   }

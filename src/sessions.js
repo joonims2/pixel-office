@@ -21,10 +21,20 @@ export function indexSessions({ limit = 400 } = {}) {
   const live = liveSessions()
   const titles = appTitles()
 
+  // 같은 세션 ID 가 폴더 두 곳에 있을 수 있다 — 한글 폴더명이 대시로 뭉개지면서 갈라진다.
+  // 그대로 두면 세션 목록에 같은 대화가 두 번 뜬다 (실측: 200개 중 8건).
+  // 최근에 쓰인 쪽이 지금 그 세션이므로 정렬한 뒤 처음 것만 남긴다.
+  const seenId = new Set()
   const files = globSync(join(PROJECTS, '*', '*.jsonl'))
     .map(p => { try { return { p, st: statSync(p) } } catch { return null } })
     .filter(Boolean)
     .sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+    .filter(({ p }) => {
+      const id = basename(p, '.jsonl')
+      if (seenId.has(id)) return false
+      seenId.add(id)
+      return true
+    })
     .slice(0, limit)
 
   const out = []

@@ -12,7 +12,7 @@ import { indexSessions, recentFolders } from './sessions.js'
 import { listDirs, safeDir } from './browse.js'
 import { trimEvent } from './logcap.js'
 import { readConversation, transcriptPath } from './transcript.js'
-import { touch as touchAppRecord } from './app-record.js'
+import { touch as touchAppRecord, backfill as backfillAppRecord } from './app-record.js'
 import { STATE_DIR } from './paths.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -329,7 +329,9 @@ wss.on('connection', (ws, req) => {
   ws.send(JSON.stringify({ type: 'roster', roster: roster.list() }))
   ws.send(JSON.stringify({ type: 'seats', def: c.seats, byCwd: c.seatsByCwd }))
   ws.send(JSON.stringify({ type: 'usage', usage: roster.usage }))
-  syncAllLogs()   // 앱·터미널에서 한 대화를 전사에서 끌어온다
+  // 앱·터미널에서 한 대화를 전사에서 끌어오고, 밀린 앱 날짜도 같이 채운다
+  syncAllLogs()
+  for (const c of roster.list()) if (c.sessionId) backfillAppRecord(c.sessionId)
   ws.send(JSON.stringify({ type: 'replay', logs: Object.fromEntries(logs) }))
 
   const id = `g${++guestSeq}`
