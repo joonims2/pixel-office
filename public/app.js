@@ -971,7 +971,8 @@ function renderAccess() {
   const a = state.access
   const btn = $('#accessBtn')
   if (!a) return
-  btn.textContent = a.lanEnabled ? '\u{1F513} 공유 중' : '\u{1F512} 나만'
+  // 글자는 .lbl 로 감싼다 — 좁은 화면에서 자물쇠만 남기고 접는다
+  btn.innerHTML = a.lanEnabled ? '\u{1F513}<span class="lbl"> 공유 중</span>' : '\u{1F512}<span class="lbl"> 나만</span>'
   btn.classList.toggle('on', a.lanEnabled)
   $('#lanToggle').checked = a.lanEnabled
   $('#lanWarn').hidden = !a.lanEnabled
@@ -1265,7 +1266,7 @@ function applyFold() {
   const on = !has || foldPref === true
   const changed = layout.classList.contains('folded') !== on
   layout.classList.toggle('folded', on)
-  btnFold.textContent = on ? '기록 ◂' : '기록 ▸'
+  btnFold.innerHTML = `<span class="lbl">기록 </span>${on ? '◂' : '▸'}`
   btnFold.disabled = !has
   btnFold.title = has ? '대화 기록창 접기/펼치기' : '캐릭터를 고르면 기록이 열립니다'
   // 캔버스가 넓어지므로 다시 맞춘다. 안 바뀌었으면 헛일을 안 한다

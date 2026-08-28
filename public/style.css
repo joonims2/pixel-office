@@ -237,6 +237,10 @@ button,input,select,textarea{font:inherit;color:inherit}
    좁은 화면에서 머리글이 세 줄로 접히고 버튼이 화면을 반쯤 먹는다.
    글자를 줄이고 가로로 굴려서 사무실에 자리를 내준다. */
 @media (max-width: 600px) {
+  /* 좁은 화면에서는 아이콘만 남긴다. 예전엔 헤더가 옆으로 스크롤돼서
+     가장 자주 쓰는 '+ 캐릭터 추가' 가 화면 밖에 나가 있었다 */
+  .bar .lbl{display:none}
+  .bar .usage{display:none}          /* 급하면 알림 칸이 대신 말한다 */
   .bar{gap:8px;padding:7px 10px;overflow-x:auto;flex-wrap:nowrap;scrollbar-width:none}
   .bar::-webkit-scrollbar{display:none}
   .bar h1{font-size:13px;white-space:nowrap;flex:none}

@@ -360,8 +360,32 @@ window.__uiProbe = async function () {
     const fw = w / cv.width * 100, fh = h / cv.height * 100
     ok('사무실이 화면의 한쪽은 꽉 채운다', Math.max(fw, fh) > 88,
        `가로 ${fw.toFixed(0)}% · 세로 ${fh.toFixed(0)}%`)
-    ok('사무실이 화면 밖으로 넘치지 않는다', fw <= 100.5 && fh <= 100.5,
-       `가로 ${fw.toFixed(0)}% · 세로 ${fh.toFixed(0)}%`)
+
+    // 월드가 화면보다 커도 된다 — 그때는 카메라가 훑는다.
+    // 대신 월드 밖(방이 하나도 없는 바닥)을 비추면 안 된다
+    const L = O.layout
+    const clamped = (span, view, cam) =>
+      span <= view ? Math.abs(cam - (view - span) / 2) <= 1
+                   : cam <= 0.5 && cam >= view - span - 0.5
+    O.me.moving = false
+    for (const [x, y] of [[5, 5], [L.world.w - 5, L.world.h - 5], [L.world.w / 2, L.world.h / 2]]) {
+      O.me.x = x; O.me.y = y; O.me.tx = x; O.me.ty = y
+      await wait(120)
+      ok(`카메라가 월드 밖을 안 비춘다 (${Math.round(x)},${Math.round(y)})`,
+         clamped(L.world.w, L.w, L.cam.x) && clamped(L.world.h, L.h, L.cam.y),
+         `cam ${L.cam.x},${L.cam.y} / 창 ${Math.round(L.w)}x${Math.round(L.h)} / 월드 ${L.world.w}x${L.world.h}`)
+    }
+
+    // 화면보다 넓으면 내가 움직일 때 카메라도 따라와야 한다
+    if (L.world.w > L.w + 1) {
+      O.me.x = 20; O.me.tx = 20; await wait(120)
+      const c0 = L.cam.x
+      O.me.x = L.world.w - 20; O.me.tx = O.me.x; await wait(120)
+      ok('화면보다 넓으면 카메라가 나를 따라온다', L.cam.x !== c0, `${c0} → ${L.cam.x}`)
+    } else {
+      results.push({ name: '카메라 추적 (월드가 화면 안에 다 들어감)', ok: true, detail: 'skip' })
+    }
+    O.goHome(); await wait(150)
   }
 
   // ── 헤더 — 급한 것만 첫 층에 ───────────────────────────

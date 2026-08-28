@@ -43,6 +43,9 @@ const BOSS_H = 100
 
 const PADP = 10           // 캔버스 바깥 여백(px)
 const ROOM_GAP = 24       // 방 사이 간격(px) — 창 크기와 무관하게 고정
+// 이 배율보다 작아지면 캐릭터 16px 이 20px 아래로 내려가 상태도 이름도 안 읽힌다.
+// 그 아래로는 다 보여주는 걸 포기하고 카메라가 따라다닌다
+const MIN_READABLE = 1.75
 const SMOOTH = 14         // 손님 위치 따라가는 빠르기 (클수록 즉각적)
 
 // 내 캐릭터 기본 외모 — 외모 창에서 바꿀 수 있다
@@ -325,7 +328,14 @@ export class Office {
 
   #layout(avail) {
     const world = this.#world()
-    const raw = Math.min(avail.w / world.w, avail.h / world.h)
+    // 다 보이는 배율(fit)과 화면을 덮는 배율(fill).
+    // 세로로 긴 폰에서 가로로 누운 사무실을 통째로 보여주면 캐릭터가 12px 이 돼서
+    // 모니터 상태색도 이름표도 안 읽힌다. 그럴 땐 읽히는 크기까지 당기고
+    // 카메라가 나를 따라다닌다 (Gather 처럼 지도가 화면보다 크다).
+    // 월드 좌표는 그대로라 기기끼리 위치는 여전히 정확히 같다 — 보는 창만 다르다.
+    const fit = Math.min(avail.w / world.w, avail.h / world.h)
+    const fill = Math.max(avail.w / world.w, avail.h / world.h)
+    const raw = Math.min(Math.max(MIN_READABLE, fit), fill)
     // 스냅은 픽셀 흔들림을 줄이려고 두는 것이지 공간을 버리려는 게 아니다.
     // 0.125 로 고정해 두면 배율이 작을 때 손해가 크다 — 1.49 가 1.375 로 깎여
     // 폰에서 사무실이 화면의 84% 밖에 못 썼다. 배율이 작을수록 잘게 끊는다.
@@ -334,11 +344,31 @@ export class Office {
     const snapped = Math.floor(raw * step) / step
     const scale = snapped >= 0.5 ? Math.min(8, snapped) : Math.max(0.02, raw)
 
-    // 캔버스는 컨테이너를 꽉 채우고(바닥이 끝까지 깔리게), 월드는 그 안에서 가운데
-    const cw = Math.max(world.w, avail.w / scale)
-    const ch = Math.max(world.h, avail.h / scale)
+    // 캔버스 = 보이는 창. 예전엔 max(월드, 창) 이라 월드가 창보다 크면 캔버스가
+    // 컨테이너 밖으로 삐져나가 잘렸고(overflow:hidden), 카메라는 늘 0 이라 움직일 수가 없었다.
+    // 창 크기로 잡아야 월드가 클 때 카메라가 훑고 다닐 여지가 생긴다.
+    // 월드가 창보다 작으면 여전히 cw > world 라 가운데 정렬 그대로다.
+    const cw = avail.w / scale
+    const ch = avail.h / scale
     const cam = { x: Math.round((cw - world.w) / 2), y: Math.round((ch - world.h) / 2) }
     return { boxes: world.boxes, scale, w: cw, h: ch, world, cam }
+  }
+
+  /**
+   * 카메라 — 월드가 캔버스에 다 들어가면 가운데, 넘치면 나를 따라온다.
+   * 월드 밖(바닥만 있는 곳)을 비추지 않도록 가장자리에서 멈춘다.
+   * 정수로 끊는 건 픽셀 정렬 때문이다 — 소수로 밀면 스프라이트가 떨린다.
+   */
+  #camera() {
+    const L = this.layout
+    if (!L) return
+    const axis = (span, view, me) => {
+      if (span <= view) return Math.round((view - span) / 2)
+      const want = view / 2 - me            // 나를 화면 한가운데로
+      return Math.round(Math.min(0, Math.max(view - span, want)))
+    }
+    L.cam.x = axis(L.world.w, L.w, this.me.x)
+    L.cam.y = axis(L.world.h, L.h, this.me.y)
   }
 
   #fit() {
@@ -404,7 +434,15 @@ export class Office {
     const g = this.ctx, s = this.scale
     // 바닥은 미리 구워 둔 걸 통째로 붙인다. 항등 변환에서 찍어야 디바이스 픽셀 1:1 이라
     // 리샘플링이 없다 (g.scale 안에서 붙이려면 크기를 s 로 나눠야 하고 흐려진다).
-    g.drawImage(this.#floor(s), 0, 0)
+    this.#camera()
+    // 바닥도 카메라를 따라 흘러야 한다. 안 그러면 사무실만 미끄러지고 바닥은 서 있어서
+    // 걸을 때 방이 바닥 위를 떠다니는 것처럼 보인다.
+    // 타일 주기(T)로 접어 두면 굽는 캔버스는 한 타일만 더 크면 된다.
+    const off = {
+      x: Math.round(((this.layout.cam.x % T) + T) % T * s) - Math.round(T * s),
+      y: Math.round(((this.layout.cam.y % T) + T) % T * s) - Math.round(T * s),
+    }
+    g.drawImage(this.#floor(s), off.x, off.y)
     g.save(); g.scale(s, s)
     g.imageSmoothingEnabled = false
 
@@ -433,7 +471,9 @@ export class Office {
    * 그림을 결정하는 값 전부를 키로 삼아, 셋 중 하나라도 바뀔 때만 다시 굽는다.
    */
   #floor(s) {
-    const w = this.cv.width, h = this.cv.height
+    // 카메라만큼 밀어서 붙이므로 사방으로 한 타일씩 여유를 둬야 가장자리가 안 빈다
+    const pad = Math.ceil(T * s) * 2
+    const w = this.cv.width + pad, h = this.cv.height + pad
     const key = `${this.themeId}|${w}x${h}|${s}`
     if (this.floorKey === key) return this.floorCv
     const cv = this.floorCv ?? (this.floorCv = document.createElement('canvas'))
