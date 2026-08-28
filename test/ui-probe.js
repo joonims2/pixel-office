@@ -313,6 +313,93 @@ window.__uiProbe = async function () {
     })())
   }
 
+  // ── 상태가 사무실 안에서 읽히는가 ──────────────────────
+  // 예전엔 이름표 옆 6px 글리프가 상태의 전부라, 방이 늘어 사무실이 축소되면
+  // 그 글자부터 안 보였다. 책상에서 가장 큰 면(모니터 화면)이 상태를 말해야 한다
+  {
+    const cv2 = $('#office'), g2 = cv2.getContext('2d')
+    const keep = O.roster
+    const cwd0 = keep[0]?.cwd ?? null
+    if (cwd0) {
+      const 상태들 = ['asleep', 'idle', 'working', 'blocked', 'error']
+      O.setRoster(상태들.map((st, i) => ({ ...keep[0], name: '검사' + i, state: st, look: null, status: null })))
+      await wait(400)
+      const cam = O.layout.cam
+      const 밝기 = {}
+      for (const s of O.seats.filter(x => !x.empty)) {
+        const st = 상태들[Number(s.name.slice(2))]
+        const px = Math.round((s.x + 10 + cam.x) * O.scale)
+        const py = Math.round((s.y + 15 + cam.y) * O.scale)
+        const l = []
+        for (let i = 0; i < 20; i++) {
+          const d = g2.getImageData(px, py, 1, 1).data
+          l.push(Math.round(0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2]))
+          await new Promise(r => requestAnimationFrame(r))
+        }
+        밝기[st] = { min: Math.min(...l), max: Math.max(...l) }
+      }
+      O.setRoster(keep); await wait(200)
+      const b = 밝기
+      ok('자는 자리는 화면이 꺼져 있다', b.asleep && b.asleep.max < b.idle.min,
+         `asleep ${b.asleep?.max} vs idle ${b.idle?.min}`)
+      ok('일하는 자리는 화면이 깜빡인다', b.working && b.working.max - b.working.min > 6,
+         `${b.working?.min}~${b.working?.max}`)
+      ok('막힌 자리가 일하는 자리보다 눈에 띈다', b.blocked && b.blocked.max > b.working.max,
+         `blocked ${b.blocked?.max} vs working ${b.working?.max}`)
+      ok('오류도 깜빡여서 구분된다', b.error && b.error.max - b.error.min > 6,
+         `${b.error?.min}~${b.error?.max}`)
+    } else {
+      results.push({ name: '모니터 상태색 (캐릭터 없음)', ok: true, detail: 'skip' })
+    }
+  }
+
+  // 사무실이 화면을 얼마나 쓰는가 — 가로세로 중 한쪽은 꽉 차야 한다.
+  // 예전엔 6개까지 2열이라 세로로 길쭉했고, 가로 화면에서 폭의 60% 가 빈 바닥이었다
+  {
+    const w = O.layout.world.w * O.scale, h = O.layout.world.h * O.scale
+    const fw = w / cv.width * 100, fh = h / cv.height * 100
+    ok('사무실이 화면의 한쪽은 꽉 채운다', Math.max(fw, fh) > 88,
+       `가로 ${fw.toFixed(0)}% · 세로 ${fh.toFixed(0)}%`)
+    ok('사무실이 화면 밖으로 넘치지 않는다', fw <= 100.5 && fh <= 100.5,
+       `가로 ${fw.toFixed(0)}% · 세로 ${fh.toFixed(0)}%`)
+  }
+
+  // ── 헤더 — 급한 것만 첫 층에 ───────────────────────────
+  {
+    const A = window.__app
+    const alerts = () => $('#alerts').textContent.trim()
+    const keep = A.state.roster.map(c => ({ ...c })), keepU = A.state.usage
+    A.state.roster = keep.map(c => ({ ...c, state: 'idle' })); A.state.usage = null
+    A.renderRoster(); await wait(150)
+    ok('평소에는 헤더 알림이 비어 있다', alerts() === '', alerts())
+
+    if (keep.length) {
+      A.state.roster = keep.map((c, i) => i === 0 ? { ...c, state: 'blocked' } : { ...c, state: 'idle' })
+      A.renderRoster(); await wait(150)
+      ok('막힌 캐릭터가 헤더에 뜬다', alerts().includes(keep[0].name), alerts())
+      const chip = $('.alert')
+      ok('알림이 눌러서 갈 수 있게 되어 있다', chip && chip.tagName === 'BUTTON')
+      if (chip) { chip.click(); await wait(300) }
+      ok('알림을 누르면 그 캐릭터가 선택된다', O.active === keep[0].name, `${O.active}`)
+
+      A.state.roster = keep.map(c => ({ ...c, state: 'error' }))
+      A.renderRoster(); await wait(150)
+      ok('오류는 붉게 나온다', $('.alert')?.classList.contains('bad'), $('.alert')?.className)
+    }
+
+    A.state.usage = { fiveHour: 0.91, sevenDay: 0.4, fiveHourResetsAt: null }
+    A.state.roster = keep.map(c => ({ ...c, state: 'idle' }))
+    A.renderRoster(); await wait(150)
+    ok('구독 한도가 높으면 헤더에 경고가 뜬다', /구독 91%/.test(alerts()), alerts())
+
+    A.state.usage = { fiveHour: 0.2, sevenDay: 0.1, fiveHourResetsAt: null }
+    A.renderRoster(); await wait(150)
+    ok('한도가 여유로우면 경고가 사라진다', !/구독/.test(alerts()), alerts())
+
+    A.state.roster = keep; A.state.usage = keepU
+    A.renderRoster(); await wait(150)
+  }
+
   // ── 말풍선 ────────────────────────────────────────────
   const office = window.__office
   if (office) {
@@ -357,12 +444,29 @@ window.__uiProbe = async function () {
   {
     const lay = document.querySelector('.layout')
     const key = k => dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }))
-    const before = lay.classList.contains('folded')
-    key('Tab'); await wait(600)
-    const toggled = lay.classList.contains('folded') !== before
-    key('Tab'); await wait(600)
-    ok('탭으로 기록창이 열리고 닫힌다',
-       toggled && lay.classList.contains('folded') === before)
+    const folded = () => lay.classList.contains('folded')
+
+    // 아무도 안 골랐으면 기록창에 보여줄 게 없다. 예전엔 그 빈 창이 오른쪽
+    // 420px 를 차지한 채 '캐릭터를 선택하세요' 한 줄만 띄우고 있었다
+    O.setActive(null); window.__app.state.active = null
+    window.__app.renderHead(); await wait(500)
+    ok('아무도 안 골랐으면 기록창이 닫혀 있다', folded())
+    ok('아무도 안 골랐으면 기록 버튼도 잠긴다', $('#toggleChat').disabled)
+    key('Tab'); await wait(500)
+    ok('그 상태에서는 탭도 창을 열지 않는다', folded())
+
+    if (O.roster.length) {
+      // 캐릭터를 고르면 열리고, 그때부터 탭이 먹는다
+      window.__app.pickByName(O.roster[0].name); await wait(500)
+      ok('캐릭터를 고르면 기록창이 열린다', !folded())
+      $('#input').blur(); await wait(100)
+      key('Tab'); await wait(500)
+      ok('탭으로 기록창이 닫힌다', folded())
+      key('Tab'); await wait(500)
+      ok('탭으로 다시 열린다', !folded())
+    } else {
+      results.push({ name: '탭 토글 (캐릭터 없음)', ok: true, detail: 'skip' })
+    }
 
     if (O.roster.length) {
       $('#input').blur(); await wait(120)

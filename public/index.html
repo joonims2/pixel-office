@@ -8,15 +8,25 @@
 </head>
 <body>
 
+<!-- 세 층으로 나눈다. 예전엔 여덟 가지가 한 줄에 같은 무게로 있어서
+     급한 것(막힌 캐릭터·한도 임박)과 안 급한 것(외모 바꾸기)이 구분되지 않았다.
+     ① 급함 — 평소엔 비어 있고, 손이 필요할 때만 나온다
+     ② 상태 — 조용히. 읽고 싶을 때 읽는다
+     ③ 행동 — 자주 쓰는 하나만 밝게 -->
 <header class="bar">
   <h1>픽셀 오피스</h1>
-  <span class="usage" id="usageBar"></span>
-  <span class="conn" id="conn">연결 중…</span>
-  <span class="conncount" id="guests" hidden></span>
-  <button class="btn" id="themeBtn" title="오피스 모양 바꾸기">🎨 모양</button>
-  <button class="btn" id="accessBtn" title="다른 기기 접속 허용">🔒 나만</button>
-  <button class="btn" id="toggleChat" title="대화 기록창 접기/펼치기">기록 ▸</button>
-  <button class="btn primary" id="addBtn">+ 캐릭터 추가</button>
+  <div class="alerts" id="alerts"></div>
+  <div class="status">
+    <span class="usage" id="usageBar"></span>
+    <span class="conn" id="conn">연결 중…</span>
+    <span class="conncount" id="guests" hidden></span>
+  </div>
+  <div class="acts">
+    <button class="btn quiet" id="themeBtn" title="오피스 모양 바꾸기">🎨 모양</button>
+    <button class="btn quiet" id="accessBtn" title="다른 기기 접속 허용">🔒 나만</button>
+    <button class="btn quiet" id="toggleChat" title="대화 기록창 접기/펼치기">기록 ▸</button>
+    <button class="btn primary" id="addBtn">+ 캐릭터 추가</button>
+  </div>
 </header>
 
 <main class="layout">

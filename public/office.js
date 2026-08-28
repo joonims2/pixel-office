@@ -306,8 +306,12 @@ export class Office {
     const cellW = Math.max(...items.map(i => i.w))
     const cellH = Math.max(...items.map(i => i.h))
     const n = items.length
-    // 열 수는 방 개수만으로 정한다 — 창 크기가 끼어들면 안 된다
-    const cols = n <= 2 ? n : n <= 6 ? 2 : n <= 12 ? 3 : 4
+    // 열 수는 방 개수만으로 정한다 — 창 크기가 끼어들면 기기마다 좌표가 달라진다.
+    // 다만 예전 값(6개까지 2열)은 세로로 길쭉한 사무실을 만들어서, 기본 5개 방이
+    // 348x452 (비율 0.77) 가 됐다. 화면은 가로가 긴데 세로가 먼저 꽉 차니
+    // 폭의 60% 가 빈 바닥이었다. 가로로 눕히면 같은 방 수로 화면을 다 쓴다.
+    //   5개 방: 348x452(0.77) → 524x300(1.75)
+    const cols = n <= 2 ? n : n === 3 ? 2 : n <= 6 ? 3 : n <= 12 ? 4 : 5
     const rows = Math.ceil(n / cols)
     const w = PADP * 2 + cols * cellW + (cols - 1) * ROOM_GAP
     const h = PADP * 2 + rows * cellH + (rows - 1) * ROOM_GAP
@@ -322,9 +326,12 @@ export class Office {
   #layout(avail) {
     const world = this.#world()
     const raw = Math.min(avail.w / world.w, avail.h / world.h)
-    // 0.125 단위로 스냅 — 픽셀 흔들림은 줄이되 공간은 덜 버린다.
+    // 스냅은 픽셀 흔들림을 줄이려고 두는 것이지 공간을 버리려는 게 아니다.
+    // 0.125 로 고정해 두면 배율이 작을 때 손해가 크다 — 1.49 가 1.375 로 깎여
+    // 폰에서 사무실이 화면의 84% 밖에 못 썼다. 배율이 작을수록 잘게 끊는다.
     // 아주 작을 때는 스냅을 포기하고 정확히 맞춘다 (하한을 두면 넘친다)
-    const snapped = Math.floor(raw * 8) / 8
+    const step = raw >= 3 ? 8 : raw >= 1 ? 16 : 32
+    const snapped = Math.floor(raw * step) / step
     const scale = snapped >= 0.5 ? Math.min(8, snapped) : Math.max(0.02, raw)
 
     // 캔버스는 컨테이너를 꽉 채우고(바닥이 끝까지 깔리게), 월드는 그 안에서 가운데
@@ -672,7 +679,7 @@ export class Office {
       g.fillStyle = t.desk; g.fillRect(dx, dy, 48, 12)
       g.fillStyle = t.deskTop; g.fillRect(dx, dy, 48, 3)
     }
-    this.#monitor(g, dx + 4, dy - 9, false)
+    this.#monitor(g, dx + 4, dy - 9, null)
   }
 
   /** 폴더 방 하나 — 방 이름은 폴더명 */
@@ -690,12 +697,11 @@ export class Office {
       const c = room.chars[i]
       if (!c) { this.#emptySeat(g, sx, sy + 18, room.cwd); continue }   // cwd 가 null 이면 폴더부터 고른다
       const hue = c.look?.hue ?? room.hue
-      const busy = c.state === 'working' || c.state === 'starting'
       const y = sy + 18
       // 앉은 모습이 되도록 몸 → 책상 → 모니터 순으로 겹친다
       this.#character(g, sx + 11, y - 18, c, hue, 'body')
       this.#desk(g, sx, y)
-      this.#monitor(g, sx, y - 10, busy)
+      this.#monitor(g, sx, y - 10, c.state)
       this.#character(g, sx + 11, y - 18, c, hue, 'over')
       this.seats.push({ name: c.name, x: sx - 4, y: y - 20, w: 38, h: 44 })
     }
@@ -760,11 +766,42 @@ export class Office {
   }
 
   /** 모니터는 책상 위에 올라간다 — 일하는 중이면 화면이 켜진다 */
-  #monitor(g, x, y, working) {
+  /**
+   * 책상 위 모니터. 상태를 여기서 말한다.
+   * 예전엔 이름표 옆 6px 짜리 'z' · '...' · '!' 글리프가 전부였는데,
+   * 방이 많아져 사무실이 축소되면 그 글자들이 먼저 안 보이게 된다.
+   * 화면(10x8)은 책상에서 가장 큰 면이라 색만 바꿔도 멀리서 읽힌다.
+   */
+  #monitor(g, x, y, st) {
     const t = this.theme
     g.fillStyle = t.monitor; g.fillRect(x, y, 12, 11)
-    g.fillStyle = working && Math.floor(this.frame / 20) % 2 ? t.screenOn : t.screen
+
+    let ink = t.screen                       // 꺼짐 (자는 중 · 빈자리)
+    if (st === 'working' || st === 'starting') {
+      // 켜져서 깜빡인다 — 일하는 중
+      ink = Math.floor(this.frame / 20) % 2 ? t.screenOn : mix(t.screenOn, t.screen, 0.25)
+    } else if (st === 'blocked') {
+      ink = Math.floor(this.frame / 14) % 2 ? '#e0a95c' : mix('#e0a95c', t.screen, 0.5)
+    } else if (st === 'error') {
+      ink = Math.floor(this.frame / 10) % 2 ? '#e0705c' : mix('#e0705c', t.screen, 0.5)
+    } else if (st && st !== 'asleep') {
+      // 깨어 있고 할 일 없음 — 켜져 있되 조용하다.
+      // asleep 을 빼먹으면 자는 자리도 켜진 색이 돼서 상태가 뒤집힌다
+      // 자는 자리와 눈에 띄게 갈라져야 한다 — 켜짐/꺼짐이 한눈에 안 갈리면
+      // 모니터로 상태를 말하는 의미가 없다
+      ink = mix(t.screenOn, t.screen, 0.58)
+    }
+    g.fillStyle = ink
     g.fillRect(x + 1, y + 1, 10, 8)
+
+    // 일하는 자리에는 화면 불빛이 책상까지 번진다. 축소해도 이건 남는다
+    if (st === 'working' || st === 'starting' || st === 'error' || st === 'blocked') {
+      g.save()
+      g.globalAlpha = 0.18
+      g.fillStyle = ink
+      g.fillRect(x - 3, y + 9, 18, 4)
+      g.restore()
+    }
   }
 
   /**
@@ -810,17 +847,24 @@ export class Office {
   #characterTags(g, x, y, c, hue, st, asleep, working) {
     const t = this.theme
 
-    // 상태 표식
-    if (asleep) {
-      g.fillStyle = this.theme.tagInk + '99'; g.font = '6px monospace'
-      g.fillText('z', x + 15, y + 2 - (Math.floor(this.frame / 20) % 3))
-    } else if (st === 'blocked' || st === 'error') {
-      g.fillStyle = '#e0705c'; g.font = 'bold 8px monospace'
-      g.fillText('!', x + 15, y + 2)
+    // 상태 표식 — 손이 필요한 상태만 눈에 띄게.
+    // 예전엔 자는 것·일하는 것·막힌 것이 전부 같은 6px 글리프라 급한 게 안 보였다.
+    // 게임 HUD 의 원칙대로 급한 순서로 세기를 준다 —
+    // 막힘·오류는 배경 칩까지 깔고, 일하는 중은 모니터가 이미 말하므로 조용히,
+    // 자는 중은 흐린 몸(알파 0.4)으로 충분하니 글리프를 아예 뺀다.
+    if (st === 'blocked' || st === 'error') {
+      const col = st === 'error' ? '#e0705c' : '#e0a95c'
+      const on = Math.floor(this.frame / (st === 'error' ? 10 : 16)) % 2
+      g.fillStyle = on ? col : col + '88'
+      g.fillRect(x + 12, y - 6, 9, 9)
+      g.fillStyle = t.tagBg
+      g.font = 'bold 8px monospace'; g.textAlign = 'center'
+      g.fillText('!', x + 16.5, y + 1)
+      g.textAlign = 'left'
     } else if (working) {
       const d = Math.floor(this.frame / 12) % 4
-      g.fillStyle = '#e0a95c'; g.font = '6px monospace'
-      g.fillText('.'.repeat(d), x + 15, y + 2)
+      g.fillStyle = t.screenOn; g.font = '6px monospace'
+      g.fillText('.'.repeat(d), x + 14, y + 1)
     }
 
     // 이름표 — 앞에 단축키 번호를 붙인다 (1~9, 0 은 열 번째)
@@ -977,6 +1021,14 @@ function roomLabels(cwds) {
   const seen = new Map()
   for (const p of cwds) seen.set(base(p), (seen.get(base(p)) ?? 0) + 1)
   return new Map(cwds.map(p => [p, seen.get(base(p)) > 1 ? parts(p).slice(-2).join('/') : base(p)]))
+}
+
+/** a 를 b 쪽으로 k(0~1) 만큼 섞는다 — 모니터 화면의 '조용히 켜짐' 을 만드는 데 쓴다 */
+function mix(a, b, k) {
+  const rgb = h => { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255] }
+  const [r1, g1, b1] = rgb(a), [r2, g2, b2] = rgb(b)
+  const v = (x, y) => Math.round(x + (y - x) * k).toString(16).padStart(2, '0')
+  return `#${v(r1, r2)}${v(g1, g2)}${v(b1, b2)}`
 }
 
 function shade(hex, amt) {

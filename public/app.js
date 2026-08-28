@@ -127,7 +127,7 @@ function connect() {
     else if (m.type === 'guests') { office.setGuests(m.guests, null); renderGuestCount() }
     else if (m.type === 'renamed') { applyRename(m.from, m.to) }
     else if (m.type === 'seats') { office.setSeats({ def: m.def, byCwd: m.byCwd }) }
-    else if (m.type === 'usage') { state.usage = m.usage; renderUsage(); renderHead() }
+    else if (m.type === 'usage') { state.usage = m.usage; renderUsage(); renderAlerts(); renderHead() }
     else if (m.type === 'access') { state.access = m; renderAccess() }
     else if (m.type === 'event') onEvent(m)
     else if (m.type === 'error') pushLog(state.active, { type: 'err', text: m.message })
@@ -381,10 +381,58 @@ function renderLog() {
 function renderRoster() {
   office.setRoster(state.roster)
   office.setActive(state.active)
+  renderAlerts()
+}
+
+/**
+ * 헤더 첫 층 — 손이 필요한 것만.
+ * 예전엔 '구독 55%' 같은 상시 숫자와 '+캐릭터 추가' 버튼이 같은 무게로 한 줄에 있어서,
+ * 정작 캐릭터가 권한을 물으며 멈춰 있어도 헤더에서는 티가 안 났다.
+ * 평소에는 비어 있고, 비어 있으면 자리도 안 먹는다.
+ */
+function renderAlerts() {
+  const box = $('#alerts')
+  if (!box) return
+  box.innerHTML = ''
+
+  const chip = (cls, text, title, onClick) => {
+    const b = el('button', `alert ${cls}`, text)
+    b.title = title
+    b.onclick = onClick
+    box.append(b)
+  }
+
+  // ① 권한을 묻거나 멈춘 캐릭터 — 사람이 답해야 다시 움직인다
+  // 오류가 기다림보다 급하므로 앞으로 보낸다 — 눌렀을 때 가는 곳도 이 순서를 따른다
+  const stuck = state.roster.filter(c => c.state === 'blocked' || c.state === 'error')
+    .sort((a, b) => (a.state === 'error' ? 0 : 1) - (b.state === 'error' ? 0 : 1))
+  if (stuck.length) {
+    const first = stuck[0]
+    const 오류 = first.state === 'error'
+    const 표 = 오류 ? '⚠' : '✋'
+    chip(오류 ? 'bad' : 'warn',
+      stuck.length === 1 ? `${표} ${first.name}` : `${표} ${stuck.length}명 멈춤`,
+      stuck.map(c => `${c.name} — ${c.state === 'error' ? '오류' : '기다리는 중'}`).join('\n') + '\n눌러서 이동',
+      () => pickByName(first.name))
+  }
+
+  // ② 구독 한도 — 60% 넘을 때만 나온다. 그 아래는 알 필요가 없다
+  const u = state.usage
+  if (u?.fiveHour != null && u.fiveHour > 0.6) {
+    const pct = (u.fiveHour * 100).toFixed(0)
+    const reset = u.fiveHourResetsAt
+      ? new Date(u.fiveHourResetsAt * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
+      : null
+    chip(u.fiveHour > 0.85 ? 'bad' : 'warn',
+      `구독 ${pct}%`,
+      `5시간 한도를 ${pct}% 썼습니다.` + (reset ? `\n${reset} 에 초기화됩니다.` : ''),
+      () => {})
+  }
 }
 
 function renderHead() {
   const c = state.roster.find(x => x.name === state.active)
+  applyFold()   // 선택이 바뀌는 길목이 여러 개라, 접힘은 여기서 한 번에 다시 잡는다
   const head = $('#chatHead'); head.innerHTML = ''
   const can = !!c || sendTargets().length > 0
   $('#input').disabled = !can; $('#send').disabled = !can
@@ -515,15 +563,21 @@ const modalOpen = () => !$('#modal').hidden || !$('#themeModal').hidden
   || !$('#accessModal').hidden || !$('#permModal').hidden || !$('#askModal')?.hidden
 
 /** 숫자 키로 지목한다. 1~9 그리고 0 은 열 번째 */
-function pickByIndex(n) {
-  const c = state.roster[n - 1]
+/** 이름으로 골라 바로 말을 걸 수 있는 상태로 만든다 (숫자키·헤더 알림이 같이 쓴다) */
+function pickByName(name) {
+  const c = state.roster.find(x => x.name === name)
   if (!c) return false
-  state.targets = null              // 숫자로 지목하면 한 명만
+  state.targets = null              // 한 명을 지목하면 여러 명 선택은 푼다
   state.active = c.name
   office.setActive(c.name)
   renderHead(); renderLog(); renderMode()
   enterChat()                       // 다가가지 않아도 바로 말을 걸 수 있게
   return true
+}
+
+function pickByIndex(n) {
+  const c = state.roster[n - 1]
+  return c ? pickByName(c.name) : false
 }
 
 window.addEventListener('keydown', e => {
@@ -1189,23 +1243,46 @@ $('#confirmAdd').onclick = () => {
 }
 
 // ── 기록창 접기 ──────────────────────────────────────────
+// 캐릭터를 안 골랐으면 기록창에 보여줄 게 '캐릭터를 선택하세요' 한 줄뿐인데,
+// 예전엔 그 한 줄이 오른쪽 420px 를 통째로 차지한 채 앉아 있었다.
+// 앱을 처음 켰을 때 가장 넓은 자리가 아무 일도 안 하는 셈이었다.
+// 이제 보여줄 게 있을 때만 열린다 — 없으면 사무실이 화면을 다 쓴다.
 const layout = document.querySelector('.layout')
 const btnFold = $('#toggleChat')
-function setFold(on) {
-  layout.classList.toggle('folded', on)
-  btnFold.textContent = on ? '기록 ◂' : '기록 ▸'
-  try { localStorage.setItem('po.folded', on ? '1' : '0') } catch {}
-  // 캔버스가 넓어지므로 다시 맞춘다
-  setTimeout(() => window.dispatchEvent(new Event('resize')), 220)
-}
-btnFold.onclick = () => setFold(!layout.classList.contains('folded'))
-// 좁은 화면은 기록창이 절반을 먹는다. 기본은 접고 시작하고, 선택은 기억한다
+let foldPref = null          // null = 알아서, true/false = 사람이 직접 정한 값
 try {
   const saved = localStorage.getItem('po.folded')
-  if (saved === '1' || (saved === null && innerWidth < 700)) setFold(true)
+  if (saved === '1') foldPref = true
+  else if (saved === '0') foldPref = false
+  else if (innerWidth < 700) foldPref = true   // 좁은 화면은 접고 시작한다
 } catch {}
+
+const chatHasContent = () => !!state.active
+
+/** 접힘 여부를 다시 계산한다. 고른 캐릭터가 없으면 무조건 접는다 */
+function applyFold() {
+  const has = chatHasContent()
+  const on = !has || foldPref === true
+  const changed = layout.classList.contains('folded') !== on
+  layout.classList.toggle('folded', on)
+  btnFold.textContent = on ? '기록 ◂' : '기록 ▸'
+  btnFold.disabled = !has
+  btnFold.title = has ? '대화 기록창 접기/펼치기' : '캐릭터를 고르면 기록이 열립니다'
+  // 캔버스가 넓어지므로 다시 맞춘다. 안 바뀌었으면 헛일을 안 한다
+  if (changed) setTimeout(() => window.dispatchEvent(new Event('resize')), 220)
+}
+function setFold(on) {
+  foldPref = on
+  try { localStorage.setItem('po.folded', on ? '1' : '0') } catch {}
+  applyFold()
+}
+btnFold.onclick = () => { if (chatHasContent()) setFold(!layout.classList.contains('folded')) }
+applyFold()
 office.setTheme(currentTheme())
 window.__office = office   // 진단·디버깅용 핸들
+// 헤더 알림처럼 서버 상태가 있어야 나오는 것들을 테스트에서 흔들어 보려면
+// 명부를 갈아 끼울 손잡이가 하나 필요하다
+window.__app = { state, renderRoster, renderHead, renderAlerts, pickByName }
 renderMode()
 // 근처 캐릭터에서 멀어질 때도 안내를 갱신한다
 setInterval(renderMode, 400)

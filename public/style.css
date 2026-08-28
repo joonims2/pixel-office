@@ -144,7 +144,25 @@ button,input,select,textarea{font:inherit;color:inherit}
 .chips button.sw{width:26px;height:26px;padding:0;border-radius:6px}
 .permrow select{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:5px 9px;outline:none}
 
-.usage{font:11px var(--mono);color:var(--faint);margin-left:auto;white-space:nowrap}
+.usage{font:11px var(--mono);color:var(--faint);white-space:nowrap}
+
+/* ── 헤더 세 층 ─────────────────────────────────────────
+   급함(alerts) → 상태(status) → 행동(acts). 급함이 없으면 자리도 안 먹는다 */
+.bar .alerts{display:flex;gap:6px;margin-left:auto;flex-wrap:nowrap;overflow:hidden}
+.bar .alerts:empty{margin-left:auto}
+.bar .status{display:flex;align-items:center;gap:12px;flex:none}
+.bar .acts{display:flex;align-items:center;gap:8px;flex:none}
+/* 자주 안 쓰는 버튼은 테두리를 지우고 뒤로 물린다 */
+.btn.quiet{background:transparent;border-color:transparent;color:var(--dim);padding:6px 10px}
+.btn.quiet:hover:not(:disabled){background:var(--panel2);border-color:var(--line);color:var(--ink)}
+.btn.quiet:disabled{opacity:.35}
+/* 손이 필요한 것만 여기 나온다 — 눌러서 그 캐릭터로 간다 */
+.alert{display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;
+  font:11px var(--mono);border-radius:6px;padding:4px 10px;border:1px solid transparent}
+.alert.bad{background:#e0705c22;border-color:#e0705c66;color:var(--bad)}
+.alert.warn{background:#e0a95c1f;border-color:#e0a95c66;color:var(--warn)}
+.alert:hover{filter:brightness(1.25)}
+.alert b{font-weight:600}
 
 /* 이동/대화 모드 표시 — 입력줄 위에 한 줄 */
 .mode {
