@@ -64,6 +64,50 @@ function renderGuestCount() {
   el.title = n ? ['나', ...office.guests.map(g => g.name || '손님')].join(', ') : ''
 }
 
+function openHelp() { renderHelp(); $('#helpModal').hidden = false }
+
+// ── 단축키 안내 ──────────────────────────────────────────
+// 처음엔 다 못 읽고, 익숙해지면 계속 자리만 먹는다.
+// 한 번씩 써 본 항목부터 빠지고, 다 익히면 안내줄이 사라진다.
+const HINTS = [
+  { k: 'move', key: 'WASD · 화살표', what: '걷기', hint: 'WASD·화살표' },
+  { k: 'jump', key: 'Space', what: '점프', hint: '스페이스 점프' },
+  { k: 'pick', key: '1 … 9, 0', what: '그 번호 캐릭터에게 말 걸기', desc: '다가가지 않아도 됩니다', hint: '숫자로 캐릭터' },
+  { k: 'log',  key: 'Tab', what: '대화 기록창 접기 / 펼치기', hint: '탭으로 기록창' },
+  { k: 'chat', key: 'Enter', what: '대화 ↔ 이동 전환', desc: '빈 채로 엔터를 누르면 다시 움직입니다', hint: '엔터로 대화' },
+  { k: 'help', key: '?', what: '이 목록 열기' },
+]
+const LEARN_AT = 3          // 세 번 써 보면 익힌 것으로 본다
+
+let learned = {}
+try { learned = JSON.parse(localStorage.getItem('po.learned') ?? '{}') } catch {}
+const knows = k => (learned[k] ?? 0) >= LEARN_AT
+
+function noteUse(k) {
+  if (knows(k)) return
+  learned[k] = (learned[k] ?? 0) + 1
+  try { localStorage.setItem('po.learned', JSON.stringify(learned)) } catch {}
+  renderMode()
+}
+
+/** 아직 안 익힌 것만 골라 한 줄로 */
+function hintLine() {
+  const left = HINTS.filter(h => h.hint && !knows(h.k)).map(h => h.hint)
+  return left.length ? left.join(' · ') : ''
+}
+
+function renderHelp() {
+  const box = $('#keyList'); if (!box) return
+  box.innerHTML = ''
+  for (const h of HINTS) {
+    const dt = el('dt', null, h.key)
+    const dd = el('dd', null, h.what)
+    if (h.desc) dd.append(el('small', null, h.desc))
+    if (knows(h.k)) { dt.classList.add('done'); dd.classList.add('done') }
+    box.append(dt, dd)
+  }
+}
+
 function renderMode() {
   const chatting = document.activeElement === $('#input')
   const near = office.near
@@ -77,11 +121,13 @@ function renderMode() {
     el.classList.toggle('chatting', chatting)
     return
   }
+  const tail = hintLine()
+  const 누구 = many > 1 ? `${many}명에게 입력 중` : state.active ? `${state.active} 에게 입력 중` : '입력 중'
   el.textContent = chatting
-    ? (many > 1 ? `${many}명에게 입력 중 — 빈 엔터로 이동 · 탭으로 기록창`
-       : state.active ? `${state.active} 에게 입력 중 — 빈 엔터로 이동 · 탭으로 기록창` : '입력 중')
-    : (near ? `${near} 옆 — 엔터로 대화 · 숫자로 다른 캐릭터 · 탭으로 기록창`
-            : '이동 — WASD·화살표 · 스페이스 점프 · 숫자로 캐릭터 · 탭으로 기록창')
+    ? (tail ? `${누구} — ${tail}` : 누구)
+    : near ? (tail ? `${near} 옆 — ${tail}` : `${near} 옆 — 엔터로 대화`)
+    : tail
+  el.hidden = !el.textContent
   el.classList.toggle('chatting', chatting)
 }
 
@@ -311,8 +357,46 @@ function pushLog(name, entry) {
 }
 
 // ── 로그 렌더 ────────────────────────────────────────────
+// 기록을 턴 단위로 접는다.
+// 예전엔 글과 도구 호출이 같은 높이로 줄줄이 쌓여서, '무엇을 시켰더니 → 무엇을 썼고 →
+// 어떻게 됐다' 의 구조가 안 보였다. 길어지면 스크롤로만 따라가야 했다.
+// 한 턴 = 내가 한 말 하나 + 그에 딸린 전부. 지난 턴은 접고 지금 턴만 펴 둔다.
+let curTurn = null        // 지금 쌓아 넣을 .turn-body
+
+/**
+ * 내가 한 말로 새 턴을 연다. 직전 턴은 접는다.
+ * label 을 주면 그 글자를 요약으로 쓴다 (첫 발화 이전 조각을 묶을 때).
+ */
+function startTurn(text, label) {
+  const log = $('#log')
+  const prev = log.querySelector('details.turn[open]:last-of-type')
+  if (prev) prev.open = false
+
+  const d = el('details', 'turn'); d.open = !label
+  const sum = el('summary')
+  sum.append(el('span', label ? 'q pre' : 'q',
+    label ?? ((text ?? '').replace(/\s+/g, ' ').slice(0, 90) || '(빈 메시지)')))
+  sum.append(el('span', 'n', ''))
+  d.append(sum)
+  const body = el('div', 'turn-body')
+  d.append(body)
+  log.append(d)
+  curTurn = body
+  return body
+}
+
+/** 턴 요약에 '도구 N개' 를 갱신한다 — 접힌 채로도 무슨 일이 있었는지 보이게 */
+function markTurn(body) {
+  const d = body?.parentElement
+  if (!d) return
+  const n = d.querySelectorAll('details.tool').length
+  const tag = d.querySelector('summary .n')
+  if (tag) tag.textContent = n ? `도구 ${n}개` : ''
+}
+
 function appendEntry(e) {
   const log = $('#log')
+  if (e.type === 'me') { startTurn(e.text); return }
   let node
   if (e.type === 'tool') {
     node = el('details', 'tool')
@@ -331,7 +415,8 @@ function appendEntry(e) {
       (e.parent ? '↳ ' : '') + e.text)
   }
   const stick = logStick || atBottom(log)
-  log.append(node)
+  ;(curTurn ?? log).append(node)
+  markTurn(curTurn)
   if (stick) { logStick = true; toBottom(log) }
 }
 
@@ -351,7 +436,7 @@ function fillTool(who, ev) {
 
 function renderLive(text) {
   let n = $('#liveBubble')
-  if (!n) { n = el('div', 'msg ai'); n.id = 'liveBubble'; $('#log').append(n) }
+  if (!n) { n = el('div', 'msg ai'); n.id = 'liveBubble'; (curTurn ?? $('#log')).append(n) }
   const log = $('#log')
   const stick = logStick || atBottom(log)
   n.textContent = text
@@ -373,8 +458,13 @@ new ResizeObserver(() => { if (logStick) requestAnimationFrame(() => toBottom($(
 
 function renderLog() {
   const log = $('#log'); log.innerHTML = ''; state.tools.clear()
+  curTurn = null
   if (!state.active) return
-  for (const e of logOf(state.active)) {
+  const entries = logOf(state.active)
+  // 기록은 전사 꼬리에서 오므로 첫 사용자 발화보다 앞선 조각이 남는다.
+  // 그냥 두면 맨 위가 주인 없는 더미로 보인다 — 접어서 한 줄로 만든다
+  if (entries.length && entries[0].type !== 'me') startTurn(null, '이전 기록')
+  for (const e of entries) {
     appendEntry(e)
     if (e.type === 'tool' && e.result != null) fillTool(state.active, { id: e.id, text: e.result, isError: e.isError })
   }
@@ -438,6 +528,12 @@ function renderAlerts() {
   }
 }
 
+// 상태를 사람 말로. 화면에 영어 상태값이 그대로 나오고 있었다
+const STATE_WORD = {
+  asleep: '자는 중', starting: '깨우는 중', idle: '쉬는 중',
+  working: '일하는 중', blocked: '기다리는 중', error: '오류',
+}
+
 function renderHead() {
   const c = state.roster.find(x => x.name === state.active)
   applyFold()   // 선택이 바뀌는 길목이 여러 개라, 접힘은 여기서 한 번에 다시 잡는다
@@ -453,23 +549,46 @@ function renderHead() {
     return
   }
 
+  // 사람 말로 쓴다. 예전엔 `auto sns idle code/스레드 자율주행 1c87efdc ctx 440%` 였는데
+  // 세션 해시는 읽을 일이 없고, ctx 440% 는 100%를 넘는 퍼센트라 뜻을 알 수 없었다
   head.append(el('strong', null, c.name))
-  head.append(el('span', null, c.state))
+  const st = el('span', 'st', STATE_WORD[c.state] ?? c.state)
+  st.style.color = c.state === 'error' ? 'var(--bad)'
+    : c.state === 'blocked' ? 'var(--warn)'
+    : c.state === 'working' ? 'var(--accent)'
+    : c.state === 'asleep' ? 'var(--faint)' : 'var(--ink)'
+  head.append(st)
+
   const short = c.cwd.split('/').filter(Boolean).slice(-2).join('/')
-  const dir = el('span', null, short); dir.title = c.cwd; head.append(dir)
-  if (c.sessionId) head.append(el('span', null, c.sessionId.slice(0, 8)))
-  const pct = c.lastResult?.contextWindow ? (c.lastResult.contextUsed / c.lastResult.contextWindow) * 100 : null
-  if (pct != null) head.append(el('span', null, `ctx ${pct.toFixed(0)}%`))
+  const dir = el('span', null, short)
+  // 세션 해시는 여기 넣어 둔다 — 평소엔 볼 일이 없고 물어볼 때만 필요하다
+  dir.title = c.cwd + (c.sessionId ? `\n세션 ${c.sessionId}` : '')
+  head.append(dir)
+
+  // 맥락 — 마지막 요청이 실제로 들고 간 양이라 창 크기와 바로 비교된다.
+  // 예전엔 한 턴의 여러 요청을 합친 값을 창으로 나눠서 440% 같은 게 나왔다
+  if (c.contextTokens && c.contextWindow) {
+    const pct = (c.contextTokens / c.contextWindow) * 100
+    const m = el('span', null, pct >= 75 ? `맥락 ${pct.toFixed(0)}% — 곧 압축됩니다` : `맥락 ${pct.toFixed(0)}%`)
+    if (pct >= 90) m.style.color = 'var(--bad)'
+    else if (pct >= 75) m.style.color = 'var(--warn)'
+    m.title = `${Math.round(c.contextTokens / 1000)}천 / ${Math.round(c.contextWindow / 1000)}천 토큰\n`
+      + '가득 차면 클로드가 앞부분을 요약해 자리를 만듭니다 (자동 압축)'
+    head.append(m)
+  }
+
   if (c.permissionMode && c.permissionMode !== 'auto') head.append(el('span', null, `🔒${c.permissionMode}`))
   {
+    // 무엇의 몇 퍼센트인지 밝힌다. 예전엔 그냥 '한도 4.0%' 였다
     const used = (c.usageShare ?? 0) * 100
     const cap = c.maxUsagePct ?? null
-    const u = el('span', null, cap ? `한도 ${used.toFixed(1)}/${cap}%` : `한도 ${used.toFixed(1)}%`)
+    const u = el('span', null, cap ? `이 캐릭터 몫 ${used.toFixed(1)}/${cap}%` : `이 캐릭터 몫 ${used.toFixed(1)}%`)
     if (cap && used > cap * 0.8) u.style.color = 'var(--warn)'
-    u.title = '이 캐릭터가 깨어난 뒤 늘어난 구독 사용률 (5시간 창 기준, 근사)'
+    u.title = '이 캐릭터가 깨어난 뒤 늘어난 구독 사용률입니다 (5시간 창 기준, 근사).\n'
+      + '다른 창에서 클로드를 쓰면 그 몫도 여기 섞입니다.'
     head.append(u)
   }
-  if (c.queued) head.append(el('span', null, `대기 ${c.queued}`))
+  if (c.queued) head.append(el('span', null, `보낼 말 ${c.queued}개 대기`))
 
   const acts = el('div', 'acts')
   const bSleep = el('button', 'btn', c.state === 'asleep' ? '깨움' : '재움')
@@ -569,6 +688,7 @@ const typingNow = () => {
 }
 const modalOpen = () => !$('#modal').hidden || !$('#themeModal').hidden
   || !$('#accessModal').hidden || !$('#permModal').hidden || !$('#askModal')?.hidden
+  || !$('#helpModal')?.hidden
 
 /** 숫자 키로 지목한다. 1~9 그리고 0 은 열 번째 */
 /** 이름으로 골라 바로 말을 걸 수 있는 상태로 만든다 (숫자키·헤더 알림이 같이 쓴다) */
@@ -595,7 +715,16 @@ window.addEventListener('keydown', e => {
   // 탭 — 기록창 접기/펴기. 슬래시 자동완성 중일 때는 그쪽이 먼저다
   if (e.key === 'Tab' && $('#slash').hidden) {
     e.preventDefault()
+    noteUse('log')
     $('#toggleChat').click()
+    return
+  }
+
+  // ? — 단축키 전체 목록. 안내줄이 사라진 뒤에도 여기로 다시 볼 수 있다
+  if (e.key === '?' && !typingNow()) {
+    e.preventDefault()
+    noteUse('help')
+    openHelp()
     return
   }
 
@@ -605,6 +734,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Enter') {
     if (!state.active) return
     e.preventDefault()
+    noteUse('chat')
     enterChat()
     return
   }
@@ -612,7 +742,7 @@ window.addEventListener('keydown', e => {
   // 숫자 — 캐릭터 지목
   if (/^[0-9]$/.test(e.key)) {
     const n = e.key === '0' ? 10 : Number(e.key)
-    if (pickByIndex(n)) e.preventDefault()
+    if (pickByIndex(n)) { noteUse('pick'); e.preventDefault() }
   }
 })
 
@@ -1304,6 +1434,23 @@ function setFold(on) {
 btnFold.onclick = () => { if (chatHasContent()) setFold(!layout.classList.contains('folded')) }
 applyFold()
 office.setTheme(currentTheme())
+// 걷기·점프는 오피스가 받으므로 거기서 알려 준다
+office.onUse = noteUse
+
+// 단축키 목록 창
+const closeHelp = () => { $('#helpModal').hidden = true }
+$('#closeHelp').onclick = closeHelp
+$('#doneHelp').onclick = closeHelp
+// 다른 창들과 같게 — Esc 로 닫힌다
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('#helpModal').hidden) { e.preventDefault(); closeHelp() }
+})
+$('#resetHints').onclick = () => {
+  learned = {}
+  try { localStorage.removeItem('po.learned') } catch {}
+  renderHelp(); renderMode()
+}
+
 window.__office = office   // 진단·디버깅용 핸들
 // 헤더 알림처럼 서버 상태가 있어야 나오는 것들을 테스트에서 흔들어 보려면
 // 명부를 갈아 끼울 손잡이가 하나 필요하다

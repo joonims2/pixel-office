@@ -125,6 +125,16 @@ function assistantEvents(m) {
   const parent = m.parent_tool_use_id ?? null   // 있으면 서브에이전트
   const blocks = m.message?.content ?? []
   const out = []
+
+  // 이번 요청이 실제로 들고 간 맥락. 한 요청 기준이라 창 크기와 바로 비교된다.
+  // result 의 contextUsed 는 한 턴 안의 여러 요청을 합친 값이라 창을 훌쩍 넘는다 —
+  // 그걸 창으로 나눠 'ctx 440%' 를 보여주고 있었다 (실측: 6,584,101 / 1,000,000).
+  const u = m.message?.usage
+  if (u && !parent) {
+    const held = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+    if (held > 0) out.push({ kind: 'context', tokens: held })
+  }
+
   for (const b of blocks) {
     if (b.type === 'text' && b.text?.trim()) {
       out.push({ kind: 'text', text: b.text, parent })

@@ -176,6 +176,7 @@ export class Office {
       if (typing()) return
       if (e.code === 'Space') {
         e.preventDefault()
+        this.onUse?.('jump')
         if (this.me.jumpT == null) {                      // 바닥에 있을 때만
           this.me.jumpT = 0
           this.me.jumpSeq = (this.me.jumpSeq ?? 0) + 1    // 남들에게 '방금 뛰었다'고 알리는 번호
@@ -185,6 +186,7 @@ export class Office {
       const k = MAP[e.code]
       if (!k) return
       e.preventDefault()
+      this.onUse?.('move')
       this.me.keys.add(k)
       this.me.moving = false                            // 수동 조작이 자동 이동을 끊는다
       this.me.onArrive = null

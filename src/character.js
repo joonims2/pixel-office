@@ -39,6 +39,8 @@ export class Character extends EventEmitter {
     this.lastActiveAt = Date.now()
     this.tail = null
     this.pendingPermission = null   // {requestId, toolName, input, ...}
+    this.contextTokens = null      // 마지막 요청이 들고 간 맥락 (토큰)
+    this.contextWindow = null      // 이 모델의 맥락 창
   }
 
   get isAwake() {
@@ -140,6 +142,8 @@ export class Character extends EventEmitter {
       usageShare: this.usageShare,
       look: this.look,
       queued: this.queue.length,
+      contextTokens: this.contextTokens,
+      contextWindow: this.contextWindow,
       sessionId: this.sessionId,
       state: this.state,
       pendingPermission: this.pendingPermission,
@@ -238,8 +242,11 @@ export class Character extends EventEmitter {
       if (ev.slashCommands?.length) this.slashCommands = ev.slashCommands
       // starting 이 남아 있으면 여기서 내린다. working·blocked·error 는 안 덮는다
       if (this.state === 'starting') this.#setState('idle')
+    } else if (ev.kind === 'context') {
+      this.contextTokens = ev.tokens        // 맥락이 얼마나 찼는지 — 한 요청 기준
     } else if (ev.kind === 'result') {
       this.lastResult = ev
+      if (ev.contextWindow) this.contextWindow = ev.contextWindow
       this.totalCostUSD = ev.totalCostUSD || this.totalCostUSD
       this.lastActiveAt = Date.now()
       this.#setState(this.queue.length ? 'working' : 'idle')

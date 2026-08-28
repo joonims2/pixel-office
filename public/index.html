@@ -77,6 +77,26 @@
   </div>
 </div>
 
+<!-- 단축키 전체 목록. 안내줄은 익히면 사라지므로 언제든 여기서 다시 본다 (? 키) -->
+<div class="modal" id="helpModal" hidden>
+  <div class="sheet narrow">
+    <div class="sheet-head">
+      <strong class="ptitle">단축키</strong>
+      <button class="x" id="closeHelp">✕</button>
+    </div>
+    <div class="pane pad">
+      <dl class="keys" id="keyList"></dl>
+      <p class="muted" style="font-size:12px;margin:14px 0 0">
+        아래 안내줄은 한 번씩 써 보면 그 항목부터 사라집니다. 언제든 <b>?</b> 로 여기를 엽니다.
+      </p>
+    </div>
+    <div class="sheet-foot">
+      <button class="btn" id="resetHints">안내줄 다시 보기</button>
+      <button class="btn primary" id="doneHelp">닫기</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal" id="askModal" hidden>
   <div class="sheet narrow">
     <div class="sheet-head"><strong class="ptitle" id="askTitle">입력</strong></div>

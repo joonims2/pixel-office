@@ -424,6 +424,64 @@ window.__uiProbe = async function () {
     A.renderRoster(); await wait(150)
   }
 
+  // ── 정보줄·기록·안내줄 (2단계) ─────────────────────────
+  {
+    const A = window.__app
+    if (O.roster.length) {
+      A.pickByName(O.roster[0].name); await wait(500)
+      const head = $('#chatHead').textContent
+      const c0 = A.state.roster.find(x => x.name === O.roster[0].name)
+
+      // 세션 해시를 그대로 흘리고, 100%를 넘는 ctx 퍼센트를 보여주고 있었다
+      ok('정보줄에 세션 해시가 안 나온다',
+         !c0.sessionId || !head.includes(c0.sessionId.slice(0, 8)), head.slice(0, 90))
+      ok('상태가 한국어로 나온다', /자는 중|쉬는 중|일하는 중|기다리는 중|깨우는 중|오류/.test(head), head.slice(0, 60))
+      ok('한도가 무엇의 몫인지 밝힌다', /이 캐릭터 몫/.test(head), head.slice(0, 90))
+      ok('맥락 퍼센트가 100을 안 넘는다', (() => {
+        const m = head.match(/맥락 (\d+)%/)
+        return !m || Number(m[1]) <= 100
+      })(), head.match(/맥락 [^·]*/)?.[0] ?? '(없음)')
+
+      // 기록이 턴으로 묶이는가
+      const log = $('#log')
+      const turns = [...log.querySelectorAll('details.turn')]
+      if (turns.length) {
+        ok('기록이 턴 단위로 묶인다', turns.length >= 1, `${turns.length}턴`)
+        ok('펼쳐진 턴은 하나뿐이다', turns.filter(t => t.open).length <= 1,
+           `${turns.filter(t => t.open).length}개 펼침`)
+        ok('마지막 턴이 펼쳐져 있다', turns[turns.length - 1].open)
+        ok('턴 요약에 내가 한 말이 보인다', turns.some(t => t.querySelector('summary .q')?.textContent.trim()))
+        // 접었다 펴도 안 깨지는가
+        turns[turns.length - 1].open = false; await wait(200)
+        turns[turns.length - 1].open = true; await wait(300)
+        ok('턴을 접었다 펴도 기록이 안 깨진다', log.querySelectorAll('details.turn').length === turns.length)
+      } else {
+        results.push({ name: '턴 묶기 (대화 없음)', ok: true, detail: 'skip' })
+      }
+    }
+
+    // 안내줄 — 써 본 항목부터 빠진다
+    {
+      const before = $('#mode').textContent
+      const key = (k, ex = {}) => dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...ex }))
+      $('#input').blur(); await wait(120)
+      for (let i = 0; i < 3; i++) { key('Tab'); await wait(220) }
+      const after = $('#mode').textContent
+      ok('안내줄이 익힌 항목을 뺀다', before.includes('탭으로 기록창') && !after.includes('탭으로 기록창'),
+         `${before} → ${after}`)
+
+      key('?'); await wait(300)
+      ok('? 로 단축키 목록이 열린다', !$('#helpModal').hidden)
+      ok('목록에 항목이 들어 있다', $('#keyList').children.length >= 6, `${$('#keyList').children.length}`)
+      key('Escape'); await wait(300)
+      ok('Esc 로 닫힌다', $('#helpModal').hidden)
+
+      $('#resetHints').click(); await wait(200)
+      ok('다시 보기를 누르면 안내줄이 돌아온다', $('#mode').textContent.includes('탭으로 기록창'),
+         $('#mode').textContent)
+    }
+  }
+
   // ── 말풍선 ────────────────────────────────────────────
   const office = window.__office
   if (office) {
