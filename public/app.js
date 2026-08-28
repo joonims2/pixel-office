@@ -1451,6 +1451,21 @@ $('#resetHints').onclick = () => {
   renderHelp(); renderMode()
 }
 
+// 고른 방식이 실제로 무슨 뜻인지 한 줄로 풀어 준다.
+// 'auto (분류기)' 같은 낱말만 보고는 뭘 고르는 건지 알 수가 없었다
+const PERM_HELP = {
+  auto: '무엇을 하기 전에 위험한지 분류기가 먼저 판단합니다. 위험하다고 보면 그때만 물어봅니다.',
+  default: '파일을 고치거나 명령을 돌리기 전에 매번 확인을 받습니다. 가장 안전하지만 손이 많이 갑니다.',
+  acceptEdits: '파일 고치기는 묻지 않고 바로 합니다. 명령 실행은 물어봅니다.',
+  plan: '아무것도 고치지 않고 읽고 계획만 세웁니다. 맡기기 전에 무엇을 할지 보고 싶을 때 씁니다.',
+}
+function renderPermHelp() {
+  const box = $('#permHelp')
+  if (box) box.textContent = PERM_HELP[$('#charPerm').value] ?? ''
+}
+$('#charPerm').onchange = renderPermHelp
+renderPermHelp()
+
 window.__office = office   // 진단·디버깅용 핸들
 // 헤더 알림처럼 서버 상태가 있어야 나오는 것들을 테스트에서 흔들어 보려면
 // 명부를 갈아 끼울 손잡이가 하나 필요하다

@@ -88,7 +88,7 @@ export class Office {
     this.#bindKeys()
 
     canvas.addEventListener('mousemove', e => this.#onMove(e))
-    canvas.addEventListener('mouseleave', () => { this.hover = null; this.cv.style.cursor = 'default' })
+    canvas.addEventListener('mouseleave', () => { this.hover = null; this.hoverRoom = null; this.cv.style.cursor = 'default' })
     canvas.addEventListener('click', e => {
       const p = this.#pt(e)
       const btn = this.buttons.find(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
@@ -276,7 +276,8 @@ export class Office {
       rooms.push({
         key: `vacant:${rooms.length}`, cwd: null, chars: [], seats,
         rows: Math.ceil(seats / SEATS_PER_ROW),
-        label: `빈 방 ${rooms.length + 1}`,
+        label: '',                       // 이름표 대신 정말 비어 보이게 둔다
+        vacantNo: rooms.length + 1,
         hue: hues[rooms.length % hues.length],
         vacant: true,
       })
@@ -695,6 +696,10 @@ export class Office {
   #shell(g, r, hue, label) {
     g.strokeStyle = hue; g.lineWidth = 1
     g.strokeRect(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1)
+    // 이름이 없는 방(아직 아무도 없는 방)은 이름표도 안 붙인다.
+    // '빈 방 3' 이라는 흐린 글씨는 '여기 뭘 할 수 있다' 는 신호가 못 됐고,
+    // 방마다 붙어 있어서 눈만 어지러웠다
+    if (!label) return
     g.font = '6px monospace'
     const tw = g.measureText(label).width + 6
     g.fillStyle = hue; g.fillRect(r.x + 4, r.y - 4, tw, 9)
@@ -729,6 +734,14 @@ export class Office {
     g.save()
     if (room.vacant) g.globalAlpha = 0.45      // 아직 아무도 없는 방
     this.#shell(g, r, room.hue, room.label)
+    // 빈 방은 평소엔 그냥 비어 있고, 마우스를 올렸을 때만 무엇을 할 수 있는지 말한다
+    if (room.vacant && this.hoverRoom === room.key) {
+      g.save(); g.globalAlpha = 1
+      g.font = '6px monospace'; g.textAlign = 'center'
+      g.fillStyle = room.hue
+      g.fillText('빈 책상을 눌러 캐릭터를 앉히세요', r.x + r.w / 2, r.y - 4)
+      g.textAlign = 'left'; g.restore()
+    }
     this.#sprite(g, 'plant2', r.x + r.w - 24, r.y + r.h - 18, 16, 16)
     this.#sprite(g, 'frame', r.x + r.w - 26, r.y + 5, 16, 16)
     this.#plant(g, r.x + 8, r.y + r.h - 18)
@@ -767,29 +780,41 @@ export class Office {
     this.seats.push({ empty: true, cwd, x: sx - 4, y: y - 15, w: 38, h: 32 })
   }
 
-  /** 좌석 수 조절 — 방 오른쪽 위 */
+  /**
+   * 좌석 수 조절 — 방 오른쪽 위.
+   * 예전엔 6px 글자 세 개라 뭘 누르는 건지 알 수 없었다. 조금 키우고,
+   * 그 방에 마우스를 올렸을 때만 '책상' 이라고 밝힌다 (평소엔 숫자만).
+   */
   #seatButtons(g, r, room) {
     const t = this.theme
-    const bw = 9, bh = 9, gap = 2
+    const bw = 12, bh = 11, gap = 3
     const label = String(room.seats)
-    g.font = '6px monospace'
-    const lw = Math.max(8, g.measureText(label).width + 2)
-    const total = bw + gap + lw + gap + bw
+    g.font = '7px monospace'
+    const lw = Math.max(10, g.measureText(label).width + 4)
+    const hovered = this.hoverRoom === room.key
+    const cap = hovered ? '책상 ' : ''
+    const cw = cap ? g.measureText(cap).width + 2 : 0
+    const total = cw + bw + gap + lw + gap + bw
     let x = r.x + r.w - total - 4
-    const y = r.y - 5
+    const y = r.y - 6
+    if (cap) {
+      g.fillStyle = t.tagInk + '99'
+      g.fillText(cap, x, y + bh - 3)
+      x += cw
+    }
     const chip = (txt, delta, enabled) => {
       g.fillStyle = enabled ? t.tagInk : t.tagInk + '44'
       g.fillRect(x, y, bw, bh)
       g.fillStyle = t.tagBg; g.textAlign = 'center'
-      g.fillText(txt, x + bw / 2, y + bh - 2.5)
+      g.fillText(txt, x + bw / 2, y + bh - 3)
       g.textAlign = 'left'
-      if (enabled) this.buttons.push({ key: room.key, delta, x: x - 2, y: y - 2, w: bw + 4, h: bh + 4 })
+      if (enabled) this.buttons.push({ key: room.key, delta, x: x - 3, y: y - 3, w: bw + 6, h: bh + 6 })
       x += bw + gap
     }
     const used = room.chars.length
     chip('-', -1, room.seats > Math.max(1, used))
     g.fillStyle = t.tagInk + 'aa'; g.textAlign = 'center'
-    g.fillText(label, x + lw / 2, y + bh - 2.5)
+    g.fillText(label, x + lw / 2, y + bh - 3)
     g.textAlign = 'left'
     x += lw + gap
     chip('+', +1, room.seats < 24)
@@ -909,25 +934,31 @@ export class Office {
       g.fillText('.'.repeat(d), x + 14, y + 1)
     }
 
-    // 이름표 — 앞에 단축키 번호를 붙인다 (1~9, 0 은 열 번째)
+    // 이름표 — 앞에 단축키 번호를 붙인다 (1~9, 0 은 열 번째).
+    // 예전엔 8글자에서 그냥 잘라서 'Instagram Reels script analyzer' 가 'Instagra' 였다.
+    // 이름은 누구인지 아는 유일한 단서라 두 줄까지 준다
     const idx = this.roster.findIndex(r => r.name === c.name)
     const key = idx >= 0 && idx < 10 ? String((idx + 1) % 10) : null
-    const nm = c.name.slice(0, 8)
     g.font = '6px monospace'
+    const PER = 9
+    const lines = c.name.length <= PER
+      ? [c.name]
+      : [c.name.slice(0, PER), c.name.slice(PER, PER * 2 - 1) + (c.name.length > PER * 2 - 1 ? '…' : '')]
     const kw = key ? g.measureText(key).width + 4 : 0
-    const w = g.measureText(nm).width + 4
+    const w = Math.max(...lines.map(l => g.measureText(l).width)) + 4
     const total = kw + w
     const left = x + 8 - total / 2
+    const h = 8 * lines.length
     if (key) {
       g.fillStyle = hue
-      g.fillRect(left, y + 27, kw, 8)
+      g.fillRect(left, y + 27, kw, h)
       g.fillStyle = t.tagBg
       g.fillText(key, left + 2, y + 33)
     }
     g.fillStyle = this.active === c.name ? hue : t.tagBg
-    g.fillRect(left + kw, y + 27, w, 8)
+    g.fillRect(left + kw, y + 27, w, h)
     g.fillStyle = this.active === c.name ? t.tagBg : t.tagInk
-    g.fillText(nm, left + kw + 2, y + 33)
+    lines.forEach((l, i) => g.fillText(l, left + kw + 2, y + 33 + i * 8))
 
     // 선택/호버 테두리
     if (this.active === c.name || this.hover === c.name) {
@@ -1052,6 +1083,11 @@ export class Office {
     const btn = this.buttons.some(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
     const hit = this.#hit(e)
     this.hover = hit?.name ?? null
+    // 마우스가 올라간 방 — 그 방의 좌석 조절에만 '책상' 이라고 밝힌다.
+    // 모든 방에 늘 써 두면 글자가 사무실을 덮는다
+    const box = this.layout?.boxes.find(b => b.kind === 'staff'
+      && p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y - 10 && p.y <= b.y + b.h)
+    this.hoverRoom = box?.room.key ?? null
     this.cv.style.cursor = (btn || hit) ? 'pointer' : 'default'
   }
 }

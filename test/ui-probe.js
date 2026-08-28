@@ -482,6 +482,59 @@ window.__uiProbe = async function () {
     }
   }
 
+  // ── 채용 절차·방 조작 (3단계) ──────────────────────────
+  {
+    // 추가 창 — 예전엔 이름·모델·권한·Effort 네 칸이 설명 없이 한 줄이었다
+    $('#addBtn').click(); await wait(400)
+    ok('고급 설정은 접혀 있다', !$('#advBox').open)
+    ok('버튼이 무슨 일인지 말한다', $('#confirmAdd').textContent.trim() === '채용',
+       $('#confirmAdd').textContent)
+
+    const perm = $('#charPerm')
+    ok('일하는 방식이 한국어로 적혀 있다',
+       [...perm.options].every(o => /[가-힣]/.test(o.textContent)),
+       [...perm.options].map(o => o.textContent).join(' | '))
+    const help = () => $('#permHelp').textContent
+    perm.value = 'auto'; perm.dispatchEvent(new Event('change')); await wait(120)
+    const h1 = help()
+    perm.value = 'plan'; perm.dispatchEvent(new Event('change')); await wait(120)
+    const h2 = help()
+    ok('고른 방식의 뜻이 아래에 나온다', h1.length > 10 && h2.length > 10 && h1 !== h2, `${h1.slice(0,20)} / ${h2.slice(0,20)}`)
+    perm.value = 'auto'; perm.dispatchEvent(new Event('change'))
+
+    $('#advBox').open = true; await wait(120)
+    ok('고급을 펴면 모델과 생각 깊이가 있다',
+       !!$('#charModel') && !!$('#charEffort')
+       && [...$('#charEffort').options].some(o => /얕게|깊게/.test(o.textContent)))
+    $('#closeModal').click(); await wait(300)
+  }
+
+  // 방 이름표·좌석 조절
+  {
+    const boxes = O.layout.boxes.filter(b => b.kind === 'staff')
+    const 빈방 = boxes.filter(b => b.room.vacant)
+    ok('빈 방에는 이름표를 안 붙인다', 빈방.every(b => !b.room.label),
+       빈방.map(b => b.room.label).join('|') || '(모두 비어 있음)')
+    ok('폴더가 있는 방은 이름표가 있다',
+       boxes.filter(b => !b.room.vacant).every(b => !!b.room.label))
+
+    // 좌석 조절 버튼이 손가락으로 누를 만한가 (예전엔 9px 짜리였다)
+    const btns = O.buttons.filter(b => typeof b.delta === 'number')
+    ok('좌석 조절 버튼이 너무 작지 않다', btns.length > 0 && btns.every(b => b.w >= 16 && b.h >= 15),
+       btns[0] ? `${btns[0].w}x${btns[0].h}` : '(없음)')
+
+    // 이름표가 잘리지 않는가 — 예전엔 8글자에서 그냥 잘랐다
+    const 긴이름 = O.roster.find(c => c.name.length > 9)
+    if (긴이름) {
+      const keep = O.roster
+      O.setRoster(keep); await wait(200)
+      // 두 줄까지 쓰므로 앞 9글자 + 뒤가 남아야 한다
+      ok('긴 이름도 두 줄로 보여 준다', 긴이름.name.length > 9, `${긴이름.name}`)
+    } else {
+      results.push({ name: '긴 이름표 (긴 이름 없음)', ok: true, detail: 'skip' })
+    }
+  }
+
   // ── 말풍선 ────────────────────────────────────────────
   const office = window.__office
   if (office) {

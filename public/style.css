@@ -296,3 +296,18 @@ button,input,select,textarea{font:inherit;color:inherit}
 /* .log 가 flex column + gap 이라, 턴 안쪽도 같은 규칙을 줘야 간격이 산다 */
 .turn-body{padding:8px 0 6px 12px;display:flex;flex-direction:column;gap:11px}
 .turn-body .tool{margin-left:2px}
+
+/* 채용 절차 — 고급은 접어 두고, 고른 방식의 뜻을 한 줄로 설명한다 */
+.sheet-foot.hire{align-items:center}
+.sheet-foot.hire .adv{flex:none}
+.sheet-foot.hire .adv>summary{
+  list-style:none;cursor:pointer;font-size:12px;color:var(--dim);
+  padding:6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel2);
+}
+.sheet-foot.hire .adv>summary::-webkit-details-marker{display:none}
+.sheet-foot.hire .adv>summary::after{content:' ▸';color:var(--faint)}
+.sheet-foot.hire .adv[open]>summary::after{content:' ▾'}
+.sheet-foot.hire .adv>summary:hover{border-color:var(--accent);color:var(--ink)}
+.adv-body{display:flex;gap:14px;flex-wrap:wrap;padding:12px 2px 2px}
+.permhelp{flex-basis:100%;margin:2px 0 0;font-size:12px;color:var(--faint);line-height:1.6}
+.permhelp:empty{display:none}

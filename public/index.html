@@ -181,40 +181,51 @@
       </div>
     </div>
 
-    <div class="sheet-foot">
+    <!-- 채용 절차 — 어디서 일하나(위) → 누구인가 → 어떻게 일하나 → 고급.
+         예전엔 이름·모델·권한·Effort 네 칸이 설명 없이 한 줄로 있어서,
+         'auto (분류기)' 나 'Effort' 가 무슨 뜻인지 알 수가 없었다 -->
+    <div class="sheet-foot hire">
       <div class="field inline">
-        <label>캐릭터 이름</label>
+        <label>이름</label>
         <input id="charName" placeholder="예: 감독">
       </div>
       <div class="field inline">
-        <label>모델</label>
-        <select id="charModel">
-          <option value="">기본</option>
-          <option value="claude-opus-5">Opus 5</option>
-          <option value="claude-sonnet-5">Sonnet 5</option>
-          <option value="claude-haiku-4-5-20251001">Haiku 4.5</option>
-        </select>
-      </div>
-      <div class="field inline">
-        <label>권한</label>
+        <label>일하는 방식</label>
         <select id="charPerm">
-          <option value="auto">auto (분류기)</option>
-          <option value="default">default (매번 확인)</option>
-          <option value="acceptEdits">acceptEdits</option>
-          <option value="plan">plan (읽기전용)</option>
+          <option value="auto">알아서 — 위험한 것만 물어봄</option>
+          <option value="default">매번 물어보기</option>
+          <option value="acceptEdits">파일 수정은 그냥, 명령은 물어봄</option>
+          <option value="plan">읽기만 — 아무것도 안 고침</option>
         </select>
       </div>
-      <div class="field inline">
-        <label>Effort</label>
-        <select id="charEffort">
-          <option value="">기본</option>
-          <option value="low">low</option><option value="medium">medium</option>
-          <option value="high">high</option><option value="max">max</option>
-        </select>
-      </div>
+      <details class="adv" id="advBox">
+        <summary>고급</summary>
+        <div class="adv-body">
+          <div class="field inline">
+            <label>모델</label>
+            <select id="charModel">
+              <option value="">기본 (세션이 쓰던 것)</option>
+              <option value="claude-opus-5">Opus 5 — 가장 똑똑함</option>
+              <option value="claude-sonnet-5">Sonnet 5 — 균형</option>
+              <option value="claude-haiku-4-5-20251001">Haiku 4.5 — 가장 빠름</option>
+            </select>
+          </div>
+          <div class="field inline">
+            <label>생각 깊이</label>
+            <select id="charEffort">
+              <option value="">기본</option>
+              <option value="low">얕게 — 빠르고 쌈</option>
+              <option value="medium">보통</option>
+              <option value="high">깊게</option>
+              <option value="max">최대 — 느리고 비쌈</option>
+            </select>
+          </div>
+        </div>
+      </details>
       <span class="err" id="modalErr"></span>
       <span class="note" id="modalNote"></span>
-      <button class="btn primary" id="confirmAdd" disabled>배치</button>
+      <button class="btn primary" id="confirmAdd" disabled>채용</button>
+      <p class="permhelp" id="permHelp"></p>
     </div>
   </div>
 </div>
