@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { TestServer, tempWorkdir } from './harness.js'
-import { readConversation, transcriptPath } from '../src/transcript.js'
+import { readConversation, transcriptPath, mergeLog } from '../src/transcript.js'
 
 const PROJECTS = join(homedir(), '.claude', 'projects')
 let S, cwd, projDir, sid, file, c
@@ -98,4 +98,48 @@ test('자는 동안 앱에서 한 말이 곧 화면으로 온다', async () => {
       && (x.log ?? []).some(e => e.text?.includes('자는 사이에 앱에서 온 말')),
     12_000, mark)
   assert.ok(m, '전사에 붙은 줄이 replayOne 으로 와야 한다')
+})
+
+test('기록창을 펼치면 그때 다시 맞춘다', async () => {
+  // 창을 펼칠 때마다 최신이길 바란다 — 4초 주기를 기다리지 않고 바로 받아야 한다
+  appendFileSync(file, 어시('펼치는 순간 있어야 할 말', Date.now()), 'utf8')
+  const mark = c.mark()
+  c.send({ type: 'refreshLog', who: '전사' })
+  const m = await c.until(
+    x => x.type === 'replayOne' && x.who === '전사'
+      && (x.log ?? []).some(e => e.text?.includes('펼치는 순간 있어야 할 말')),
+    3000, mark)
+  assert.ok(m)
+})
+
+// 병합 규칙 자체를 본다. 서버를 통해서는 '진행 중인 턴' 을 만들 수가 없다 —
+// 대화 종류 이벤트는 CLI stdout 에서만 나오기 때문이다
+test('전사보다 새로운 진행 중인 턴은 안 지운다', () => {
+  const conv = [
+    { kind: 'sent', text: '앱에서 물음', at: 1000 },
+    { kind: 'text', text: '앱이 답함', at: 2000 },
+  ]
+  const local = [
+    { kind: 'text', text: '전사에도 있는 옛 답', at: 1500 },   // 전사가 덮는다
+    { kind: 'text', text: '방금 stdout 으로 받은 진행 중인 글', at: 3000 },
+    { kind: 'permissionRequest', text: '권한 물음', at: 1200 },  // 전사에 없는 종류
+  ]
+  const out = mergeLog(conv, local)
+  const 글 = out.map(e => e.text)
+  assert.ok(글.includes('방금 stdout 으로 받은 진행 중인 글'), '전사보다 새것은 남아야 한다')
+  assert.ok(글.includes('권한 물음'), '전사에 없는 종류는 항상 남아야 한다')
+  assert.ok(!글.includes('전사에도 있는 옛 답'), '전사가 진실인 구간은 전사로 갈아끼워야 한다')
+  assert.deepEqual(out.map(e => e.at), [...out.map(e => e.at)].sort((x, y) => x - y), '시각순이어야 한다')
+})
+
+test('전사가 비어 있지 않으면 대화는 전사 것으로 갈린다', () => {
+  const out = mergeLog([{ kind: 'text', text: '전사', at: 5 }], [{ kind: 'text', text: '옛것', at: 1 }])
+  assert.deepEqual(out.map(e => e.text), ['전사'])
+})
+
+test('상한을 넘으면 최근 것만 남는다', () => {
+  const conv = Array.from({ length: 30 }, (_, i) => ({ kind: 'text', text: 'c' + i, at: i }))
+  const out = mergeLog(conv, [], 10)
+  assert.equal(out.length, 10)
+  assert.equal(out[out.length - 1].text, 'c29')
 })

@@ -1269,6 +1269,19 @@ try {
 const chatHasContent = () => !!state.active
 
 /** 접힘 여부를 다시 계산한다. 고른 캐릭터가 없으면 무조건 접는다 */
+// 같은 캐릭터를 연달아 펼칠 때 요청이 겹치지 않게 — 서버는 서명이 같으면 파일도 안 읽지만
+// 굳이 왕복할 이유는 없다
+let lastRefresh = { who: null, at: 0 }
+
+/** 기록창이 열려 있는 캐릭터를 전사와 다시 맞춰 달라고 한다 */
+function refreshLog(who) {
+  if (!who) return
+  const now = Date.now()
+  if (lastRefresh.who === who && now - lastRefresh.at < 1000) return
+  lastRefresh = { who, at: now }
+  send({ type: 'refreshLog', who })
+}
+
 function applyFold() {
   const has = chatHasContent()
   const on = !has || foldPref === true
@@ -1277,6 +1290,9 @@ function applyFold() {
   btnFold.innerHTML = `<span class="lbl">기록 </span>${on ? '◂' : '▸'}`
   btnFold.disabled = !has
   btnFold.title = has ? '대화 기록창 접기/펼치기' : '캐릭터를 고르면 기록이 열립니다'
+  // 펼쳐진 채로 보이는 동안에는 앱·터미널에서 한 말도 최신이어야 한다.
+  // 여기가 '캐릭터를 골랐다' 와 '창을 폈다' 가 모두 지나가는 길목이다
+  if (!on) refreshLog(state.active)
   // 캔버스가 넓어지므로 다시 맞춘다. 안 바뀌었으면 헛일을 안 한다
   if (changed) setTimeout(() => window.dispatchEvent(new Event('resize')), 220)
 }

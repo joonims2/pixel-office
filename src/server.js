@@ -11,7 +11,7 @@ import * as config from './config.js'
 import { indexSessions, recentFolders } from './sessions.js'
 import { listDirs, safeDir } from './browse.js'
 import { trimEvent } from './logcap.js'
-import { readConversation, transcriptPath } from './transcript.js'
+import { readConversation, transcriptPath, mergeLog } from './transcript.js'
 import { touch as touchAppRecord, backfill as backfillAppRecord } from './app-record.js'
 import { STATE_DIR } from './paths.js'
 
@@ -164,7 +164,6 @@ function renameLogs(from, to) {
 // 전사에는 있고 오피스에는 없는 대화 — 앱·터미널에서 한 말이 여기 해당한다.
 // 오피스 로그는 여태 자기가 띄운 프로세스의 stdout 만 봤기 때문에,
 // 같은 세션이라도 다른 데서 한 말은 파일에만 있고 화면에는 영영 안 나왔다.
-const CONV_KINDS = new Set(['text', 'tool', 'toolResult', 'sent', 'peerMessage', 'channelMessage'])
 const syncSig = new Map()   // who -> 전사 파일 서명 (안 바뀌었으면 다시 안 읽는다)
 
 /**
@@ -182,10 +181,7 @@ function syncLog(who, sessionId) {
 
   const conv = readConversation(sessionId).map(e => ({ ...e, who }))
   if (!conv.length) return false
-  const mine = (logs.get(who) ?? []).filter(e => !CONV_KINDS.has(e.kind))
-  const merged = [...conv, ...mine]
-    .sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
-    .slice(-LOG_CAP)
+  const merged = mergeLog(conv, logs.get(who), LOG_CAP)
   logs.set(who, merged)
   try {
     writeFileSync(logFile(who), merged.map(e => JSON.stringify(e)).join('\n') + '\n')
@@ -395,6 +391,15 @@ wss.on('connection', (ws, req) => {
           evictRemote(4401, 'token rotated')
           const c = config.get()
           broadcast({ type: 'access', lanEnabled: c.lanEnabled, token: c.token, addresses: lanAddresses(), port: PORT })
+          break
+        }
+        // 채팅창을 펼칠 때마다 그 캐릭터만 전사와 다시 맞춘다.
+        // 전사 서명(mtime:size)이 그대로면 파일을 읽지도 않아 헛돌지 않는다
+        case 'refreshLog': {
+          const c2 = roster.get(m.who)
+          if (!c2) break
+          syncLog(m.who, c2.sessionId)
+          ws.send(JSON.stringify({ type: 'replayOne', who: m.who, log: logs.get(m.who) ?? [] }))
           break
         }
         case 'wake':       roster.wake(m.who); break

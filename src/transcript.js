@@ -185,3 +185,19 @@ function strip(s) {
     ?? String(s).match(/<channel[^>]*>\n?([\s\S]*?)\n?<\/channel>/)
   return (m ? m[1] : String(s)).trim()
 }
+
+/** 전사가 들고 있는 종류 — 이건 전사가 진실이다 */
+export const CONV_KINDS = new Set(['text', 'tool', 'toolResult', 'sent', 'peerMessage', 'channelMessage'])
+
+/**
+ * 전사에서 읽은 대화(conv)와 오피스가 들고 있던 기록(local)을 합친다.
+ * 대화는 전사가 진실이되, 두 가지는 오피스 것을 남긴다.
+ *  · 전사에 아예 없는 종류 — 권한 요청·게이트·오류
+ *  · 전사보다 새것 — 진행 중인 턴. CLI 가 파일에 쓰기 전에 맞추면
+ *    방금 stdout 으로 받은 글이 사라졌다 돌아와서 눈에는 깜빡임으로 보인다.
+ */
+export function mergeLog(conv, local, cap = 600) {
+  const newest = conv.reduce((m, e) => Math.max(m, e.at ?? 0), 0)
+  const keep = (local ?? []).filter(e => !CONV_KINDS.has(e.kind) || (e.at ?? 0) > newest)
+  return [...conv, ...keep].sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).slice(-cap)
+}
