@@ -462,6 +462,9 @@ window.__uiProbe = async function () {
 
     // 안내줄 — 써 본 항목부터 빠진다
     {
+      // 익힘은 localStorage 에 남는다. UI 검사는 같은 탭을 네 화면 크기로 다시 쓰므로
+      // 두 번째 화면부터는 이미 다 익힌 상태로 시작한다 — 먼저 되돌리고 잰다
+      $('#resetHints').click(); await wait(200)
       const before = $('#mode').textContent
       const key = (k, ex = {}) => dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...ex }))
       $('#input').blur(); await wait(120)
@@ -479,6 +482,9 @@ window.__uiProbe = async function () {
       $('#resetHints').click(); await wait(200)
       ok('다시 보기를 누르면 안내줄이 돌아온다', $('#mode').textContent.includes('탭으로 기록창'),
          $('#mode').textContent)
+      // 위에서 탭을 세 번 눌렀다 = 사용자가 '접어 둠' 을 고른 상태로 남는다.
+      // 그대로 두면 뒤 검사들이 '고르면 열린다' 를 전제로 하다가 어긋난다
+      window.__app.setFold(false); await wait(200)
     }
   }
 
@@ -533,6 +539,49 @@ window.__uiProbe = async function () {
     } else {
       results.push({ name: '긴 이름표 (긴 이름 없음)', ok: true, detail: 'skip' })
     }
+  }
+
+  // ── 기록창 여닫을 때 사무실이 덜컹거리지 않는가 ─────────
+  // 예전엔 0.18초 전환 내내 매 프레임 다시 맞춰서 배율이 여섯 단계를 계단처럼 튀고
+  // (1.9375 → 2.25) 캔버스가 한 프레임씩 늦어 오른쪽에 검은 띠가 쓸려 지나갔다
+  if (O.roster.length) {
+    window.__app.pickByName(O.roster[0].name); await wait(500)
+    $('#input').blur(); await wait(150)
+    const 재보기 = async () => {
+      const scales = new Set(), gaps = []
+      const t0 = performance.now()
+      $('#toggleChat').click()
+      while (performance.now() - t0 < 500) {
+        scales.add(O.layout.scale)
+        gaps.push(cv.parentElement.clientWidth - Math.round(parseFloat(cv.style.width) || 0))
+        await new Promise(r => requestAnimationFrame(r))
+      }
+      return { 단계: scales.size, 틈프레임: gaps.filter(g => g > 4).length, 최대틈: Math.max(...gaps) }
+    }
+    const a = await 재보기(); await wait(400)
+    const b = await 재보기(); await wait(400)
+    // 증상(배율 튐·빈 띠)은 기기 속도에 좌우되므로 원인도 같이 못 박는다.
+    // 격자에 전환을 걸면 그 0.18초 동안 캔버스가 컨테이너를 못 따라가고
+    // 매 프레임 다시 맞추느라 배율이 계단처럼 튄다
+    {
+      // transition-property 의 기본값이 'all' 이라 이름만 보면 안 된다 — 지속시간을 봐야 한다
+      const cs = getComputedStyle(document.querySelector('.layout'))
+      const props = cs.transitionProperty.split(',').map(x => x.trim())
+      const durs = cs.transitionDuration.split(',').map(x => parseFloat(x) || 0)
+      const i = props.findIndex(x => x === 'grid-template-columns' || x === 'all')
+      const 초 = i < 0 ? 0 : (durs[Math.min(i, durs.length - 1)] ?? 0)
+      ok('격자 크기에는 전환을 걸지 않는다', 초 === 0, `${cs.transitionProperty} / ${cs.transitionDuration}`)
+    }
+    ok('여닫을 때 배율이 계단처럼 안 튄다', a.단계 <= 2 && b.단계 <= 2,
+       `접기 ${a.단계}단계 · 펴기 ${b.단계}단계`)
+    // 캔버스가 한 프레임이라도 뒤처지면 그 자리에 빈 띠가 스친다
+    ok('캔버스가 컨테이너를 한 프레임도 안 뒤처진다', a.틈프레임 === 0 && b.틈프레임 === 0,
+       `접기 ${a.틈프레임}프레임(${a.최대틈}px) · 펴기 ${b.틈프레임}프레임(${b.최대틈}px)`)
+    // 캔버스가 못 따라온 자리가 검정이면 검은 띠로 보인다 — 바닥색이어야 한다
+    const bg = getComputedStyle(cv.parentElement).backgroundColor
+    const m = bg.match(/(\d+), *(\d+), *(\d+)/)
+    const lum = m ? 0.299*+m[1] + 0.587*+m[2] + 0.114*+m[3] : 0
+    ok('캔버스 뒤 바탕이 검정이 아니다', lum > 20, `${bg} (밝기 ${Math.round(lum)})`)
   }
 
   // ── 말풍선 ────────────────────────────────────────────
@@ -591,7 +640,9 @@ window.__uiProbe = async function () {
     ok('그 상태에서는 탭도 창을 열지 않는다', folded())
 
     if (O.roster.length) {
-      // 캐릭터를 고르면 열리고, 그때부터 탭이 먹는다
+      // 캐릭터를 고르면 열리고, 그때부터 탭이 먹는다.
+      // 앞 검사에서 접어 둔 선택이 남아 있을 수 있으니 먼저 편 상태로 맞춘다
+      window.__app.setFold(false); await wait(200)
       window.__app.pickByName(O.roster[0].name); await wait(500)
       ok('캐릭터를 고르면 기록창이 열린다', !folded())
       $('#input').blur(); await wait(100)

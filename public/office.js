@@ -110,8 +110,7 @@ export class Office {
     })
     const ro = new ResizeObserver(() => this.#scheduleFit())
     ro.observe(canvas.parentElement)
-    // 기록창 접기/펴기는 CSS 전환이라, 끝난 뒤 최종 크기로 한 번 더 맞춘다
-    canvas.parentElement.parentElement?.addEventListener('transitionend', () => this.#scheduleFit())
+
     this.#fit()
     this.#loop()
   }
@@ -128,6 +127,12 @@ export class Office {
   }
 
   setRoster(list) { this.roster = list; this.#fit() }
+  /**
+   * 지금 당장 다시 맞춘다. 기록창을 여닫는 쪽에서 부른다 —
+   * ResizeObserver 를 기다리면 한 프레임(약 10ms) 동안 캔버스가 컨테이너보다 작아
+   * 오른쪽에 빈 띠가 보인다. 관측 콜백 밖에서 부르는 것이라 되먹임 걱정도 없다.
+   */
+  refit() { this.#fit() }
   /** 이름이 바뀌면 이름으로 붙잡고 있던 것들도 따라 옮긴다 */
   renameChar(from, to) {
     if (this.bubbles.has(from)) { this.bubbles.set(to, this.bubbles.get(from)); this.bubbles.delete(from) }
@@ -156,6 +161,11 @@ export class Office {
   setTheme(id) {
     if (!THEMES[id]) return
     this.themeId = id
+    // 캔버스 뒤 바탕도 바닥색으로 맞춘다.
+    // 기록창을 펼 때 캔버스가 한 프레임 늦게 따라와서 오른쪽에 띠가 생기는데,
+    // 바탕이 검정(#0b0f11)이면 그게 검은 띠로 쓸려 지나가는 것처럼 보인다
+    const pane = this.cv.parentElement
+    if (pane) pane.style.background = THEMES[id].floorB ?? THEMES[id].floorA ?? ''
     loadSheet(THEMES[id].sheet)
   }
 
@@ -476,7 +486,13 @@ export class Office {
   #floor(s) {
     // 카메라만큼 밀어서 붙이므로 사방으로 한 타일씩 여유를 둬야 가장자리가 안 빈다
     const pad = Math.ceil(T * s) * 2
-    const w = this.cv.width + pad, h = this.cv.height + pad
+    // 기록창을 접었다 펴는 동안 캔버스가 매 프레임 조금씩 커진다. 그때마다 다시 구우면
+    // 프레임당 800타일씩 그리게 돼서 전환이 끊기고, 그 사이 오른쪽에 검은 띠가 남는다.
+    // 256px 단위로 올림해서 잡고, 줄어들 때는 그대로 둔다 (남는 부분은 어차피 잘린다)
+    const up = n => Math.ceil(n / 256) * 256
+    const need = { w: up(this.cv.width + pad), h: up(this.cv.height + pad) }
+    const w = Math.max(need.w, this.floorCv?.width ?? 0)
+    const h = Math.max(need.h, this.floorCv?.height ?? 0)
     const key = `${this.themeId}|${w}x${h}|${s}`
     if (this.floorKey === key) return this.floorCv
     const cv = this.floorCv ?? (this.floorCv = document.createElement('canvas'))

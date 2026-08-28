@@ -2,11 +2,10 @@
 // test/ui-probe.js 를 헤드리스 크롬에 밀어 넣고 결과를 받아 온다.
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, mkdirSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { TestServer } from './harness.js'
+import { TestServer, tempWorkdir } from './harness.js'
 import { Chrome, findChrome } from './browser.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -17,7 +16,10 @@ const skip = findChrome() ? false : '크롬이 없어 UI 검사를 건너뜁니�
 
 before(async () => {
   if (skip) return
-  work = mkdtempSync(join(tmpdir(), 'po-ui-'))
+  // /tmp 는 못 쓴다 — browse.js 의 safeDir 이 $HOME 밖을 막아서 addNew 가 거절한다.
+  // 여태 tmpdir 을 쓰는 바람에 캐릭터가 하나도 안 붙었고, 캐릭터가 있어야 도는 검사들이
+  // 조용히 건너뛰고 있었다 (72건만 돌고 나머지는 skip). TESTING.md 에 적힌 규칙대로 고친다.
+  work = tempWorkdir('.tmp-test-ui-')
   srv = await new TestServer().start()
 
   // 캐릭터 셋 — 프로세스는 안 뜬다. addNew 는 명부에만 올린다

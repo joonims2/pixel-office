@@ -26,9 +26,16 @@ button,input,select,textarea{font:inherit;color:inherit}
 .btn:disabled{opacity:.4;cursor:not-allowed;border-color:var(--line)}
 .btn.primary{background:var(--accent-dim);border-color:var(--accent);color:#cdeef2}
 
-.layout{display:grid;grid-template-columns:1fr 420px;flex:1;min-height:0;transition:grid-template-columns .18s ease}
+/* 격자는 한 번에 바꾼다. 0.18초짜리 전환을 걸었더니 그동안 캔버스가 컨테이너를 못 따라가
+   오른쪽에 띠가 쓸려 지나갔고, 매 프레임 다시 맞추느라 배율이 여섯 단계를 계단처럼 튀었다.
+   전환을 없애면 사무실은 한 프레임에 제자리를 잡고, 부드러움은 기록창 쪽에서 낸다. */
+.layout{display:grid;grid-template-columns:1fr 420px;flex:1;min-height:0}
 .layout.folded{grid-template-columns:1fr 0}
 .layout.folded .chat{display:none}
+/* 기록창은 들어올 때만 살짝 흘러든다 — 사무실은 이미 자리를 잡은 뒤다 */
+@keyframes chat-in{from{opacity:0;transform:translateX(10px)}to{opacity:1;transform:none}}
+.chat{animation:chat-in .16s ease}
+@media (prefers-reduced-motion: reduce){.chat{animation:none}}
 .office{display:grid;place-items:center;overflow:hidden;min-width:0;min-height:0;background:#0b0f11;border-right:1px solid var(--line);padding:0}
 .office canvas{image-rendering:pixelated;display:block}
 

@@ -1459,8 +1459,9 @@ function applyFold() {
   // 펼쳐진 채로 보이는 동안에는 앱·터미널에서 한 말도 최신이어야 한다.
   // 여기가 '캐릭터를 골랐다' 와 '창을 폈다' 가 모두 지나가는 길목이다
   if (!on) refreshLog(state.active)
-  // 캔버스가 넓어지므로 다시 맞춘다. 안 바뀌었으면 헛일을 안 한다
-  if (changed) setTimeout(() => window.dispatchEvent(new Event('resize')), 220)
+  // 캔버스를 같은 프레임에서 곧바로 맞춘다.
+  // ResizeObserver 를 기다리면 한 프레임 동안 캔버스가 컨테이너보다 작아 빈 띠가 스친다
+  if (changed) office.refit()
 }
 function setFold(on) {
   foldPref = on
@@ -1505,7 +1506,8 @@ renderPermHelp()
 window.__office = office   // 진단·디버깅용 핸들
 // 헤더 알림처럼 서버 상태가 있어야 나오는 것들을 테스트에서 흔들어 보려면
 // 명부를 갈아 끼울 손잡이가 하나 필요하다
-window.__app = { state, renderRoster, renderHead, renderAlerts, pickByName }
+window.__app = { state, renderRoster, renderHead, renderAlerts, pickByName,
+  get foldPref() { return foldPref }, setFold }
 renderMode()
 // 근처 캐릭터에서 멀어질 때도 안내를 갱신한다
 setInterval(renderMode, 400)
