@@ -192,6 +192,7 @@ function connect() {
   }
 }
 const send = m => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(m))
+window.__send = send   // 질문 카드처럼 지역 변수 이름이 겹치는 곳에서 쓴다
 
 // ── 다른 기기 접속자 ─────────────────────────────────────
 // 내 위치를 알리고, 남들 위치를 받아 그린다. 서버는 중계만 한다.
@@ -248,6 +249,16 @@ function onEvent(ev) {
       pushLog(who, { type: 'ai', text: ev.text, parent: ev.parent, at: ev.at ?? Date.now() })
       if (!ev.parent) office.bubble(who, ev.text.replace(/\s+/g, ' ').trim())
       renderUnread()
+      break
+    case 'question':
+      pushLog(who, { type: 'ask', id: ev.requestId, questions: ev.questions, at: ev.at ?? Date.now() })
+      office.bubble(who, '물어볼 게 있어요')
+      renderUnread()
+      break
+    case 'questionAnswered':
+      // 답한 카드는 더 이상 누를 수 없게 표시만 남긴다
+      for (const e of logOf(who)) if (e.type === 'ask' && e.id === ev.requestId) e.answered = ev.text
+      if (who === state.active) renderLog()
       break
     case 'tool':
       pushLog(who, { type: 'tool', id: ev.id, name: ev.name, input: ev.input, parent: ev.parent })
@@ -331,6 +342,12 @@ function replayOne(who, ev) {
   switch (ev.kind) {
     case 'sent':       L.push({ type: 'me', text: ev.text }); break
     case 'text':       L.push({ type: 'ai', text: ev.text, parent: ev.parent, at: ev.at ?? null }); break
+    case 'question':   L.push({ type: 'ask', id: ev.requestId, questions: ev.questions, at: ev.at ?? null }); break
+    case 'questionAnswered': {
+      const a = L.find(x => x.type === 'ask' && x.id === ev.requestId)
+      if (a) a.answered = ev.text
+      break
+    }
     case 'tool':       L.push({ type: 'tool', id: ev.id, name: ev.name, input: ev.input, parent: ev.parent }); break
     case 'toolResult': {
       const t = L.find(x => x.type === 'tool' && x.id === ev.id)
@@ -462,6 +479,8 @@ function appendEntry(e) {
     body.append(args)
     node.append(body)
     state.tools.set(e.id, node)
+  } else if (e.type === 'ask') {
+    node = renderAsk(e)
   } else if (e.type === 'peer') {
     node = el('div', 'msg peer', `← ${e.from}: ${e.text}`)
   } else {
@@ -472,6 +491,70 @@ function appendEntry(e) {
   ;(curTurn ?? log).append(node)
   markTurn(curTurn)
   if (stick) { logStick = true; toBottom(log) }
+}
+
+/**
+ * 선택질문 카드. 권한 요청과 달리 control_request 로 안 오고 평범한 도구로 오기 때문에,
+ * 특별 취급을 안 하면 '일하는 중' 인 채로 영영 서 있는 것처럼 보였다.
+ */
+function renderAsk(e) {
+  const box = el('div', 'ask' + (e.answered ? ' done' : ''))
+  const who = state.active
+  const 고름 = new Map()      // 질문 → 고른 답(들)
+
+  for (const q of e.questions ?? []) {
+    const row = el('div', 'ask-q')
+    if (q.header) row.append(el('div', 'h', q.header))
+    row.append(el('div', 't', q.question))
+    const opts = el('div', 'ask-opts')
+    for (const o of q.options ?? []) {
+      const b = el('button', 'ask-opt')
+      b.append(el('span', 'l', o.label))
+      if (o.description) b.append(el('span', 'd', o.description))
+      b.disabled = !!e.answered
+      b.onclick = () => {
+        if (q.multiSelect) {
+          const set = 고름.get(q.question) ?? new Set()
+          set.has(o.label) ? set.delete(o.label) : set.add(o.label)
+          고름.set(q.question, set)
+          b.classList.toggle('on', set.has(o.label))
+        } else {
+          고름.set(q.question, new Set([o.label]))
+          for (const sib of opts.children) sib.classList.remove('on')
+          b.classList.add('on')
+        }
+        send.disabled = 고름.size < (e.questions ?? []).length
+      }
+      opts.append(b)
+    }
+    row.append(opts)
+    box.append(row)
+  }
+
+  if (e.answered) {
+    box.append(el('div', 'ask-done', e.answered))
+    return box
+  }
+
+  const foot = el('div', 'ask-foot')
+  const send2 = window.__send ?? (() => {})   // 위쪽 send 와 이름이 겹치지 않게
+  const send = el('button', 'btn primary', '이걸로 답하기')
+  send.disabled = true
+  send.onclick = () => {
+    // 여러 개 고르는 질문은 배열로 보내야 클로드가 제대로 읽는다
+    const answers = {}
+    for (const [q, set] of 고름) {
+      const multi = (e.questions ?? []).find(x => x.question === q)?.multiSelect
+      answers[q] = multi ? [...set] : [...set][0]
+    }
+    send2({ type: 'answerQuestion', who, requestId: e.id, answers })
+    send.disabled = true
+    send.textContent = '보냈습니다'
+  }
+  foot.append(el('span', 'muted', '고르면 그대로 답이 갑니다. 직접 쓰고 싶으면 아래 입력줄을 쓰세요.'))
+  foot.append(send)
+  box.append(foot)
+  return box
 }
 
 function fillTool(who, ev) {
@@ -570,7 +653,18 @@ function renderAlerts() {
       () => pickByName(first.name))
   }
 
-  // ② 대화가 새 세션으로 옮겨간 캐릭터.
+  // ② 물어보는 캐릭터 — 골라 줘야 넘어간다
+  const 묻는중 = state.roster.filter(c => c.pendingQuestion)
+  if (묻는중.length) {
+    const f = 묻는중[0]
+    chip('warn',
+      묻는중.length === 1 ? `? ${f.name} 물어봅니다` : `? ${묻는중.length}명 물어봅니다`,
+      묻는중.map(c => `${c.name} — ${c.pendingQuestion.questions?.[0]?.question ?? '고를 게 있습니다'}`).join('\n')
+        + '\n눌러서 답하러 가기',
+      () => pickByName(f.name))
+  }
+
+  // ③ 대화가 새 세션으로 옮겨간 캐릭터.
   // 앱에서 대화를 다시 이어받으면 새 세션 파일로 옮겨가는데, 오피스가 옛 세션을 붙잡고 있으면
   // 앱에서 하는 대화와 오피스가 하는 대화가 서로 다른 갈래로 갈라진다
   const 옮겨감 = state.roster.filter(c => c.successor)
@@ -584,7 +678,7 @@ function renderAlerts() {
       () => pickByName(f.name))
   }
 
-  // ③ 구독 한도 — 60% 넘을 때만 나온다. 그 아래는 알 필요가 없다
+  // ④ 구독 한도 — 60% 넘을 때만 나온다. 그 아래는 알 필요가 없다
   const u = state.usage
   if (u?.fiveHour != null && u.fiveHour > 0.6) {
     const pct = (u.fiveHour * 100).toFixed(0)

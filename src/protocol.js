@@ -85,6 +85,21 @@ function hookEvents(m) {
 function controlEvents(m) {
   const r = m.request
   if (r?.subtype !== 'can_use_tool') return [{ kind: 'control', subtype: r?.subtype, raw: m }]
+
+  // 사람에게 물어보는 도구는 권한 요청과 같은 통로로 오지만 성격이 다르다 —
+  // '해도 되나요' 가 아니라 '어느 쪽으로 할까요' 다.
+  // 그냥 허용하면 "The user did not answer the questions." 가 되고 아무 답도 안 간다.
+  // 답은 updatedInput.answers 에 {질문: 고른답} 으로 실어야 한다 (실측으로 확인).
+  if (r.tool_name === 'AskUserQuestion' && Array.isArray(r.input?.questions)) {
+    return [{
+      kind: 'question',
+      requestId: m.request_id,
+      toolUseId: r.tool_use_id ?? null,
+      questions: r.input.questions,
+      input: r.input,
+    }]
+  }
+
   return [{
     kind: 'permissionRequest',
     requestId: m.request_id,

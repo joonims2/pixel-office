@@ -231,7 +231,7 @@ function forgetLogs(who) {
   syncSig.delete(who)
   try { rmSync(logFile(who), { force: true }) } catch {}
 }
-const KEEP = new Set(['text', 'tool', 'toolResult', 'peerMessage', 'channelMessage', 'sent', 'error', 'permissionRequest', 'permissionResolved', 'gateBlocked', 'gateGaveUp', 'charNote', 'retry', 'compacted', 'usageCapped'])
+const KEEP = new Set(['text', 'tool', 'toolResult', 'peerMessage', 'channelMessage', 'sent', 'error', 'permissionRequest', 'permissionResolved', 'gateBlocked', 'gateGaveUp', 'charNote', 'retry', 'compacted', 'usageCapped', 'question', 'questionAnswered'])
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8' }
@@ -389,6 +389,7 @@ wss.on('connection', (ws, req) => {
         }
         case 'say':        roster.say(m.to, m.text); break
         case 'permission': roster.answerPermission(m.who, m.requestId, m.behavior, m.message); break
+        case 'answerQuestion': roster.answerQuestion(m.who, m.requestId, m.answers ?? {}); break
         case 'gate':       roster.setGate(m.who, m.gate); break
         case 'usageCap':   roster.setUsageCap(m.who, m.maxUsagePct); break
         case 'look':       roster.setLook(m.who, m.look); break

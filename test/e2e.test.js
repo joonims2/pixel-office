@@ -103,3 +103,55 @@ describe('빈 손으로 깨우기 (실제 프로세스)', { skip: RUN ? false : 
     assert.equal(me.state, 'idle', `깨어 있고 할 일이 없으면 idle 이어야 한다 (지금: ${me.state})`)
   })
 })
+
+// 선택질문에 오피스가 직접 답할 수 있는가.
+// 질문은 권한 요청과 같은 control_request 통로로 오지만, 그냥 허용하면
+// "The user did not answer the questions." 가 되고 아무 답도 안 간다.
+// 고른 답은 updatedInput.answers 에 {질문: 답} 으로 실어야 한다.
+describe('선택질문에 답하기 (실제 프로세스)', { skip: RUN ? false : 'PO_E2E=1 일 때만 돕니다' }, () => {
+  let S, cwd, c
+  before(async () => {
+    S = await new TestServer().start()
+    cwd = tempWorkdir('.tmp-e2e-ask-')
+    c = await S.connect()
+  })
+  after(async () => {
+    try { c?.send({ type: 'sleep', who: '물음이' }); await new Promise(r => setTimeout(r, 2500)) } catch {}
+    await c?.close(); await S?.stop()
+    if (cwd) rmSync(cwd, { recursive: true, force: true })
+  })
+
+  test('물어보면 blocked 가 되고, 골라 주면 이어서 답한다', async () => {
+    c.send({ type: 'addNew', name: '물음이', cwd, model: 'claude-sonnet-5', effort: 'low' })
+    await c.until(m => m.type === 'roster' && m.roster.some(x => x.name === '물음이'))
+
+    const mark = c.mark()
+    c.send({ type: 'say', to: '물음이',
+      text: 'AskUserQuestion 도구를 써서 나에게 딱 하나만 물어봐: "점심 뭐 먹을까?" 보기는 "김밥" 과 "라면". '
+          + '다른 도구는 쓰지 말고 그 질문만 해라.' })
+
+    const q = await c.until(m => m.type === 'event' && m.kind === 'question' && m.who === '물음이', 90_000, mark)
+    assert.ok(Array.isArray(q.questions) && q.questions.length, `질문이 와야 한다: ${JSON.stringify(q)}`)
+    assert.ok(q.requestId, '답하려면 requestId 가 있어야 한다')
+
+    // 물어보는 동안은 손이 필요한 상태여야 한다
+    const st = await c.until(m => m.type === 'roster'
+      && m.roster.find(x => x.name === '물음이')?.state === 'blocked', 10_000)
+    const me = st.roster.find(x => x.name === '물음이')
+    assert.ok(me.pendingQuestion, '명부에 물음이 실려 나가야 화면에서 알 수 있다')
+
+    // 골라서 답한다 — 이게 먹히는지가 핵심이다
+    const mark2 = c.mark()
+    const 첫질문 = q.questions[0].question
+    const 첫보기 = q.questions[0].options?.[0]?.label ?? '김밥'
+    c.send({ type: 'answerQuestion', who: '물음이', requestId: q.requestId,
+             answers: { [첫질문]: 첫보기 } })
+
+    await c.until(m => m.type === 'event' && m.kind === 'questionAnswered' && m.who === '물음이', 10_000, mark2)
+    // 답이 먹혔으면 턴이 이어져서 끝난다. 안 먹히면 여기서 멈춘다
+    const done = await c.until(m => m.type === 'roster'
+      && ['idle', 'asleep'].includes(m.roster.find(x => x.name === '물음이')?.state), 120_000, mark2)
+    const fin = done.roster.find(x => x.name === '물음이')
+    assert.equal(fin.pendingQuestion, null, '답한 뒤에는 물음이 남으면 안 된다')
+  })
+})

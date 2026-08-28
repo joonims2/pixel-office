@@ -318,3 +318,24 @@ button,input,select,textarea{font:inherit;color:inherit}
 .adv-body{display:flex;gap:14px;flex-wrap:wrap;padding:12px 2px 2px}
 .permhelp{flex-basis:100%;margin:2px 0 0;font-size:12px;color:var(--faint);line-height:1.6}
 .permhelp:empty{display:none}
+
+/* ── 선택질문 카드 ────────────────────────────────────────
+   권한 요청과 달리 평범한 도구로 와서, 특별 취급을 안 하면
+   '일하는 중' 인 채로 영영 서 있는 것처럼 보인다 */
+.ask{border:1px solid var(--accent);border-radius:8px;background:var(--accent-dim);
+  padding:14px 16px;display:flex;flex-direction:column;gap:14px;max-width:min(760px,96%)}
+.ask.done{border-color:var(--line);background:var(--panel);opacity:.75}
+.ask-q{display:flex;flex-direction:column;gap:7px}
+.ask-q .h{font:11px var(--mono);color:var(--accent);letter-spacing:.05em}
+.ask-q .t{font-size:14px;font-weight:600;line-height:1.5}
+.ask-opts{display:flex;flex-direction:column;gap:6px}
+.ask-opt{text-align:left;background:var(--panel);border:1px solid var(--line);border-radius:6px;
+  padding:9px 12px;cursor:pointer;display:flex;flex-direction:column;gap:3px;transition:.12s}
+.ask-opt:hover:not(:disabled){border-color:var(--accent)}
+.ask-opt.on{border-color:var(--accent);background:var(--accent-dim)}
+.ask-opt:disabled{cursor:default;opacity:.6}
+.ask-opt .l{font-size:13.5px;font-weight:500}
+.ask-opt .d{font-size:12px;color:var(--dim);line-height:1.5}
+.ask-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:12px}
+.ask-foot .muted{flex:1;min-width:180px;font-size:11.5px;color:var(--faint)}
+.ask-done{font:11.5px var(--mono);color:var(--dim);border-top:1px solid var(--line);padding-top:10px;line-height:1.6}

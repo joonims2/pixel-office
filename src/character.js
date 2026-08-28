@@ -40,6 +40,7 @@ export class Character extends EventEmitter {
     this.lastActiveAt = Date.now()
     this.tail = null
     this.pendingPermission = null   // {requestId, toolName, input, ...}
+    this.pendingQuestion = null    // {id, questions[]} — 사람이 골라야 넘어간다
     this.contextTokens = null      // 마지막 요청이 들고 간 맥락 (토큰)
     this.contextWindow = null      // 이 모델의 맥락 창
   }
@@ -143,6 +144,7 @@ export class Character extends EventEmitter {
       usageShare: this.usageShare,
       look: this.look,
       queued: this.queue.length,
+      pendingQuestion: this.pendingQuestion,
       contextTokens: this.contextTokens,
       contextWindow: this.contextWindow,
       sessionId: this.sessionId,
@@ -212,6 +214,35 @@ export class Character extends EventEmitter {
     return true
   }
 
+  /**
+   * 선택질문에 답한다.
+   * 권한 요청과 같은 control_response 통로지만 그냥 허용하면
+   * "The user did not answer the questions." 가 되고 아무 답도 안 간다.
+   * 고른 답은 updatedInput.answers 에 {질문: 답} 으로 실어야 한다 (실측 확인).
+   * 여러 개 고르는 질문(multiSelect)은 배열로 넣는다.
+   * @param answers { 질문: 고른답 | [고른답...] }
+   */
+  answerQuestion(requestId, answers) {
+    if (!this.proc?.stdin.writable) return false
+    const q = this.pendingQuestion
+    if (q?.requestId !== requestId) return false
+    this.proc.stdin.write(JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: requestId,
+        response: { behavior: 'allow', updatedInput: { ...q.input, answers } },
+      },
+    }) + '\n')
+    this.pendingQuestion = null
+    this.#setState('working')
+    this.emit('event', {
+      kind: 'questionAnswered', requestId,
+      text: Object.entries(answers).map(([k, v]) => `"${k}"="${[v].flat().join(', ')}"`).join(', '),
+    })
+    return true
+  }
+
   #handle(ev) {
     if (ev.kind === 'rateLimit' && typeof ev.fiveHour === 'number') {
       if (this.usageAtWake == null || ev.fiveHour < this.usageAtWake) {
@@ -243,9 +274,14 @@ export class Character extends EventEmitter {
       if (ev.slashCommands?.length) this.slashCommands = ev.slashCommands
       // starting 이 남아 있으면 여기서 내린다. working·blocked·error 는 안 덮는다
       if (this.state === 'starting') this.#setState('idle')
+    } else if (ev.kind === 'question') {
+      // 권한 요청과 같은 자리에 세운다 — 사람이 골라야 못 나아간다
+      this.pendingQuestion = { requestId: ev.requestId, questions: ev.questions, input: ev.input }
+      this.#setState('blocked')
     } else if (ev.kind === 'context') {
       this.contextTokens = ev.tokens        // 맥락이 얼마나 찼는지 — 한 요청 기준
     } else if (ev.kind === 'result') {
+      this.pendingQuestion = null      // 턴이 끝났으면 물음도 끝났다
       this.lastResult = ev
       if (ev.contextWindow) this.contextWindow = ev.contextWindow
       this.totalCostUSD = ev.totalCostUSD || this.totalCostUSD

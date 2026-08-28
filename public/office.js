@@ -989,13 +989,15 @@ export class Office {
     lines.forEach((l, i) => g.fillText(l, left + kw + 2, y + 33 + i * 8))
 
     // 안 읽은 답변 뱃지 — 머리 오른쪽 위. 기록을 펼치면 사라진다
+    // 물어보는 중이면 숫자가 아니라 '?' 다 — 답이 온 게 아니라 내 차례라는 뜻이다
+    const asking = !!c.pendingQuestion
     const n = this.unread?.get(c.name) ?? 0
-    if (n > 0) {
-      const txt = n > 99 ? '99+' : String(n)
+    if (asking || n > 0) {
+      const txt = asking ? '?' : n > 99 ? '99+' : String(n)
       g.font = 'bold 7px monospace'
       const bw = Math.max(9, g.measureText(txt).width + 5)
       const bx = x + 13, by = y - 7
-      g.fillStyle = t.screenOn
+      g.fillStyle = asking ? '#e0a95c' : t.screenOn
       g.fillRect(bx, by, bw, 9)
       // 테두리를 한 겹 둘러 어떤 바닥색 위에서도 뜬다
       g.strokeStyle = t.tagBg; g.lineWidth = 1

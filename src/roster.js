@@ -84,6 +84,13 @@ export class Roster extends EventEmitter {
     return true
   }
 
+  /** 선택질문에 답한다 */
+  answerQuestion(name, requestId, answers) {
+    const c = this.chars.get(name)
+    if (!c) throw new Error(`캐릭터가 없습니다: ${name}`)
+    if (!c.answerQuestion(requestId, answers)) throw new Error('대기 중인 질문과 맞지 않습니다')
+  }
+
   setGate(name, gate) {
     const c = this.chars.get(name)
     if (!c) throw new Error(`캐릭터가 없습니다: ${name}`)
