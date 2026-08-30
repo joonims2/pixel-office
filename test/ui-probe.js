@@ -978,6 +978,35 @@ window.__uiProbe = async function () {
     ok('꾸미기를 끄면 배치 모드도 풀린다', !O.decorMode)
   }
 
+  // ── 로그인 안 됨 알림 ─────────────────────────────────
+  // 처음 받은 사람이 제일 많이 걸리는 벽이다. 채팅창의 /login 은 안 되는데
+  // 화면이 그 얘기를 안 하면 우리 UI 를 의심하게 된다
+  {
+    const A = window.__app
+    const keep = A.state.auth
+    const bar = $('#authBar')
+
+    A.setState({ auth: { state: 'in', text: '로그인됨', cmd: 'claude auth login' } })
+    await wait(120)
+    ok('로그인돼 있으면 알림이 없다', bar.hidden)
+
+    A.setState({ auth: { state: 'out', text: '', cmd: 'claude auth login' } })
+    await wait(150)
+    ok('로그인 안 됐으면 띠가 뜬다', !bar.hidden)
+    ok('띠가 채팅창의 /login 은 안 된다고 말한다', /\/login/.test(bar.textContent), bar.textContent.slice(0, 70))
+    ok('띠에 돌릴 명령이 그대로 적혀 있다', /claude auth login/.test(bar.textContent))
+    ok('터미널을 대신 열어 주는 버튼이 있다', !!bar.querySelector('button'))
+    ok('로그인 띠도 화면 전체를 가로지른다',
+       Math.abs(bar.getBoundingClientRect().width - document.documentElement.clientWidth) < 2)
+
+    A.setState({ auth: { state: 'unknown', text: '', cmd: 'claude auth login' } })
+    await wait(120)
+    ok('확인 못 했을 때는 겁주지 않는다', bar.hidden)
+
+    A.setState({ auth: keep })
+    await wait(100)
+  }
+
   // ── 던지기 ────────────────────────────────────────────
   {
     // Z 는 '이동 중일 때' 만 던진다. 앞 검사에서 캐릭터를 눌러 대화 모드로 들어가 있으면

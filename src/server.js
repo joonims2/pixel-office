@@ -11,6 +11,8 @@ import { WebSocketServer } from 'ws'
 import { networkInterfaces } from 'node:os'
 import { Roster } from './roster.js'
 import { Schedules } from './schedules.js'
+import { authStatus, looksLikeLoginPrompt, LOGIN_CMD } from './auth-check.js'
+import { openTerminal } from './open-terminal.js'
 import * as config from './config.js'
 import { indexSessions, recentFolders } from './sessions.js'
 import { listDirs, safeDir } from './browse.js'
@@ -105,6 +107,20 @@ function limitOut() {
     waiting: st ? schedules.waitingCount() : 0,
   }
 }
+
+// ── 로그인 ──────────────────────────────────────────────
+// 오피스는 claude 를 프로그램 모드로 띄운다. 로그인이 안 돼 있으면 캐릭터 채팅창에
+// "please run /login" 만 뜨는데, 그 /login 은 대화형 터미널 전용이라 여기서는 못 돈다.
+// 그래서 우리가 먼저 알아채고, 밖에 터미널을 띄워 준다.
+let auth = { state: 'unknown', text: '' }
+
+function refreshAuth() {
+  const before = auth.state
+  auth = authStatus()
+  if (auth.state !== before) broadcast({ type: 'auth', ...auth, cmd: LOGIN_CMD })
+  return auth
+}
+setInterval(refreshAuth, 60_000).unref?.()
 
 // 재우면 예약이 죽으므로, 예약이 걸린 캐릭터는 유휴 잠자기에서 빼 준다
 roster.keepAwake = name => schedules.hasFor(name)
@@ -418,6 +434,14 @@ const server = createServer(async (req, res) => {
       const ok = roster.toolReport(m.who, m.kind, String(m.text ?? '').slice(0, 200))
       return json(res, ok ? 200 : 404, { ok })
     }
+    if (p === '/api/login-terminal' && req.method === 'POST') {
+      // 이 컴퓨터에서만. 손님이 남의 화면에 창을 띄울 수 있으면 안 된다
+      if (!isLoopback(req.socket.remoteAddress)) {
+        return json(res, 403, { ok: false, why: '이 컴퓨터에서만 열 수 있습니다' })
+      }
+      const r = await openTerminal(LOGIN_CMD, '픽셀 오피스 — 클로드 코드 로그인')
+      return json(res, r.ok ? 200 : 500, { ...r, cmd: LOGIN_CMD })
+    }
     if (p === '/api/sessions') return json(res, 200, indexSessions())
     if (p === '/api/recent') return json(res, 200, recentFolders())
     if (p === '/api/roster') return json(res, 200, rosterOut())
@@ -474,6 +498,8 @@ function evictRemote(code, why) {
 
 roster.on('event', ev => {
   remember(ev)
+  // 돌다가 만료될 수도 있다. 캐릭터가 "로그인 해라" 를 흘리면 그때 다시 물어본다
+  if ((ev.kind === 'text' || ev.kind === 'error') && looksLikeLoginPrompt(ev.text)) refreshAuth()
   // 턴이 끝나면 앱 목록의 '마지막 활동' 도 올려 준다. 안 그러면 오피스로만 돌린 세션이
   // 앱에서는 몇 주 전 날짜로 멈춰 있어서 목록에서 찾을 수가 없다
   if (ev.kind === 'result') {
@@ -504,6 +530,7 @@ wss.on('connection', (ws, req) => {
   ws.send(JSON.stringify({ type: 'decor', all: c.decor ?? {} }))
   ws.send(JSON.stringify({ type: 'usage', usage: roster.usage }))
   ws.send(JSON.stringify({ type: 'schedules', items: schedules.list(), limit: limitOut() }))
+  ws.send(JSON.stringify({ type: 'auth', ...auth, cmd: LOGIN_CMD }))
   // 앱·터미널에서 한 대화를 전사에서 끌어오고, 밀린 앱 날짜도 같이 채운다
   syncAllLogs()
   for (const c of roster.list()) if (c.sessionId) backfillAppRecord(c.sessionId)
@@ -749,6 +776,11 @@ server.listen(PORT, process.env.HOST || '0.0.0.0', () => {
   console.log('')
   schedules.start()
   wakeScheduled()
+  const a = refreshAuth()
+  if (a.state === 'out') {
+    console.log('  ⚠  클로드 코드에 로그인돼 있지 않습니다. 캐릭터가 답을 못 합니다.')
+    console.log(`     터미널에서 ${LOGIN_CMD} 을 돌리거나, npm run login 으로 창을 띄우세요.\n`)
+  }
 })
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

@@ -31,6 +31,7 @@ const state = {
   access: null,       // {lanEnabled, token, addresses, port}
   usage: null,        // {fiveHour, sevenDay, ...} 0~1
   limit: null,        // {stopPct, warnPct, over, waiting} — 계정 전체
+  auth: null,         // {state:'in'|'out'|'unknown', text, cmd} — 로그인
   schedules: [],      // 예약. 캐릭터가 스스로 걸기도 한다
   modal: { tab: 'existing', sessions: [], pickedSession: null, pickedDir: null, forCwd: null },
   targets: null,      // null = 선택된 한 명에게만, 배열 = 그 이름들에게 한 번에
@@ -201,6 +202,7 @@ function connect() {
       else office.setDecorRoom(m.room, m.items)
     }
     else if (m.type === 'usage') { state.usage = m.usage; renderUsage(); renderAlerts(); renderHead() }
+    else if (m.type === 'auth') { state.auth = m; renderAuth() }
     else if (m.type === 'schedules') {
       state.schedules = m.items ?? []
       state.limit = m.limit ?? null
@@ -1530,6 +1532,46 @@ function renderLimit() {
   office.setBlackout(Boolean(over))
 }
 
+/**
+ * 로그인 안 됨 띠.
+ *
+ * 오피스는 claude 를 프로그램 모드로 띄우기 때문에 여기 채팅창에 /login 을 쳐도
+ * 같은 비대화형 세션으로 들어간다. 밖에 터미널을 하나 띄워 주는 것 말고는 방법이 없다.
+ */
+function renderAuth() {
+  const bar = $('#authBar'); if (!bar) return
+  const a = state.auth
+  const out = a?.state === 'out'
+  bar.hidden = !out
+  if (!out) return
+  bar.innerHTML = ''
+  bar.append(el('b', null, '⚠ 클로드 코드에 로그인돼 있지 않습니다'))
+  bar.append(el('span', 'sep', '—'))
+  bar.append(el('span', null, '캐릭터가 답을 못 합니다. 여기 채팅창의 /login 은 안 됩니다'))
+
+  const btn = el('button', 'btn', '터미널 열기')
+  btn.title = '로그인 명령을 쳐 둔 터미널 창을 띄웁니다. 엔터만 누르면 됩니다'
+  btn.onclick = async () => {
+    btn.disabled = true
+    btn.textContent = '띄우는 중…'
+    try {
+      const r = await fetch(withToken('/api/login-terminal'), { method: 'POST' }).then(x => x.json())
+      if (r.ok) {
+        btn.textContent = `${r.how} 에서 Enter 를 누르세요`
+      } else {
+        btn.remove()
+        bar.append(el('span', 'sep', '·'))
+        bar.append(el('span', null, '창을 못 띄웠습니다. 터미널에서 직접:'))
+        bar.append(el('code', null, a.cmd ?? 'claude auth login'))
+      }
+    } catch {
+      btn.textContent = '실패 — 터미널에서 직접 돌리세요'
+    }
+  }
+  bar.append(btn)
+  bar.append(el('code', null, a.cmd ?? 'claude auth login'))
+}
+
 /** 캐릭터별 예약 상태를 사무실에 넘긴다 */
 function renderSchedules() {
   const held = Boolean(state.limit?.over)
@@ -2003,7 +2045,7 @@ window.__app = { state, renderRoster, renderHead, renderAlerts, renderUnread, pi
   // 자가진단용 — 서버 없이 상태를 밀어 넣고 화면이 맞게 바뀌는지 본다
   setState(patch) {
     Object.assign(state, patch)
-    renderUsage(); renderLimit(); renderSchedules(); renderHead(); renderAlerts()
+    renderUsage(); renderLimit(); renderSchedules(); renderHead(); renderAlerts(); renderAuth()
   } }
 renderMode()
 // 근처 캐릭터에서 멀어질 때도 안내를 갱신한다

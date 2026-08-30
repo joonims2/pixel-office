@@ -58,6 +58,9 @@ button,input,select,textarea{font:inherit;color:inherit}
   color:#f0b9b1;font:12.5px/1.4 var(--mono);
 }
 .limitbar b{color:#ffd9d2;font-weight:600}
+.limitbar .btn{font:12px var(--sans);padding:5px 11px;background:#5c2a26;border:1px solid #7d3b35;color:#ffd9d2;border-radius:6px;cursor:pointer}
+.limitbar .btn:hover{border-color:#f0b9b1}
+.limitbar code{font:12px var(--mono);background:#00000044;padding:2px 6px;border-radius:4px;color:#ffd9d2}
 .limitbar .sep{color:#8c5a54}
 
 /* ── 사용량 게이지 ─────────────────────────────────────── */
@@ -172,7 +175,7 @@ button,input,select,textarea{font:inherit;color:inherit}
    확인·권한 창은 언제나 위에 있어야 한다. */
 #askModal{z-index:30}
 #permModal{z-index:40}
-.modal[hidden],.pane[hidden],.slash[hidden],.palette[hidden],.limitbar[hidden]{display:none}
+.modal[hidden],.pane[hidden],.slash[hidden],.palette[hidden],.limitbar[hidden],.authbar[hidden]{display:none}
 .sheet{background:var(--panel);border:1px solid var(--line);border-radius:11px;width:min(760px,100%);max-height:86vh;display:flex;flex-direction:column;overflow:hidden}
 .sheet-head{display:flex;align-items:center;border-bottom:1px solid var(--line);padding:0 12px 0 0}
 .tabs{display:flex}

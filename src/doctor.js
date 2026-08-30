@@ -8,6 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { buildArgs } from './claude-args.js'
 import { indexSessions } from './sessions.js'
+import { authStatus, LOGIN_CMD } from './auth-check.js'
 
 const OK = '\x1b[32m✓\x1b[0m', WARN = '\x1b[33m!\x1b[0m', BAD = '\x1b[31m✗\x1b[0m'
 let bad = 0, warn = 0
@@ -188,6 +189,23 @@ if (recs.length) {
   else if (시각 === 짝) ok(`앱 레코드 형식 그대로 — 짝 ${짝}개, 날짜 갱신 가능${턴 === 짝 ? ' (턴 수도)' : ''}`)
   else nope(`앱 레코드에 lastActivityAt 이 없습니다 (${시각}/${짝})`,
             'src/app-record.js 가 날짜를 못 올립니다. 앱 목록이 옛 날짜로 멈춥니다')
+}
+
+// ── 5.5 로그인 ─────────────────────────────────────────
+// 여기가 막히면 캐릭터 채팅창에 "please run /login" 만 뜬다. 그런데 그 /login 은
+// 대화형 터미널 전용이라 우리 채팅창에 쳐 봐야 같은 자리로 돌아온다.
+// 처음 받은 사람이 제일 많이 걸리는 벽이라 doctor 가 먼저 물어본다.
+console.log('\n로그인')
+{
+  const a = authStatus()
+  if (a.state === 'in') ok(a.text)
+  else if (a.state === 'unknown') soft(`확인할 수 없습니다 — ${a.text}`)
+  else {
+    nope('로그인돼 있지 않습니다',
+      `터미널에서 \x1b[1m${LOGIN_CMD}\x1b[0m 을 한 번 돌리세요.\n` +
+      '      오피스 채팅창의 /login 은 안 됩니다 — 캐릭터는 대화형 모드가 아닙니다.\n' +
+      '      창을 대신 띄워 드리려면: \x1b[1mnpm run login\x1b[0m')
+  }
 }
 
 // ── 6. 우리 쪽 자산 ────────────────────────────────────

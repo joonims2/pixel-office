@@ -4,9 +4,14 @@
   "description": "Claude Code 세션을 캐릭터로 다루는 로컬 오피스 UI",
   "license": "MIT",
   "author": "wonhp1",
-  "repository": { "type": "git", "url": "git+https://github.com/wonhp1/pixel-office.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wonhp1/pixel-office.git"
+  },
   "homepage": "https://github.com/wonhp1/pixel-office#readme",
-  "bugs": { "url": "https://github.com/wonhp1/pixel-office/issues" },
+  "bugs": {
+    "url": "https://github.com/wonhp1/pixel-office/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -33,7 +38,8 @@
     "doctor": "node src/doctor.js",
     "test:ui": "node --test --test-timeout=360000 test/ui.test.js",
     "loop": "node test/loop.js",
-    "start:local": "node scripts/with-env.mjs HOST=127.0.0.1 src/server.js"
+    "start:local": "node scripts/with-env.mjs HOST=127.0.0.1 src/server.js",
+    "login": "node scripts/login.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"
