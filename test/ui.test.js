@@ -58,6 +58,9 @@ async function runProbe(w, h) {
 }
 
 function report(label, r) {
+  // 건수를 늘 찍는다. 예전에 임시 폴더를 잘못 잡아 34건이 조용히 안 돌았는데
+  // 통과 표시만 보고는 알아챌 방법이 없었다
+  console.log(`  · ${label} — ${r.pass}건 통과${r.fail ? `, ${r.fail}건 실패` : ''}`)
   const bad = r.results.filter(x => !x.ok)
   if (bad.length) {
     console.error(`\n  ✗ ${label} — ${bad.length}건 실패`)

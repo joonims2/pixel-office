@@ -19,6 +19,7 @@ export const THEMES = {
     desk: '#f2f4f3', deskTop: '#ffffff', deskEdge: '#b9c2bf',
     monitor: '#3b4448', screen: '#1b2225', screenOn: '#5fd0d8',
     chair: '#8b9599', plant: '#5b9c4e', pot: '#c9755a',
+    decor: '#e4eae8', decorMix: 0.24,
     tagBg: '#2b3438', tagInk: '#f2f6f5',
     hues: ['#c8873a', '#4f9c58', '#3f7fbf', '#c4585c', '#8a5fbf', '#2f9aa6'],
   },
@@ -29,6 +30,7 @@ export const THEMES = {
     desk: '#2c363b', deskTop: '#3a464c', deskEdge: '#161d20',
     monitor: '#4a565b', screen: '#0d1215', screenOn: '#66e0c8',
     chair: '#1e262a', plant: '#3f8f6a', pot: '#6b4a3a',
+    decor: '#1e2b33', decorMix: 0.42,
     tagBg: '#0a0e10', tagInk: '#dfe9e7',
     hues: ['#ffb84d', '#7ee0a0', '#7cc4ff', '#ff8fa0', '#c99bff', '#5fe3e8'],
   },
@@ -39,6 +41,7 @@ export const THEMES = {
     desk: '#6b5540', deskTop: '#83694f', deskEdge: '#4c3b2c',
     monitor: '#d4d0c4', screen: '#232f36', screenOn: '#4f97a3',
     chair: '#2f3a44', plant: '#5a8f4a', pot: '#9a5a42',
+    decor: '#4e5a66', decorMix: 0.26,
     tagBg: '#11171b', tagInk: '#e8eeec',
     hues: ['#f0b95c', '#8fd08a', '#82b8e8', '#e89a9a', '#c4a0e8', '#5fc8d4'],
   },
@@ -52,7 +55,6 @@ export const THEMES = {
       chair: [2, 2],                    // 등받이 의자
       plant: [0, 16], plant2: [0, 17],  // 화분
       shelf: [17, 20],                  // 물건 올린 선반
-      books: [0, 12],                   // 세워둔 책
       frame: [12, 19],                  // 액자
       mapL:  [12, 20], mapR: [12, 21],  // 벽에 걸린 지도 (2칸)
     },
@@ -108,6 +110,58 @@ export function drawSprite(g, t, key, dx, dy, dw, dh) {
   const T = t.tile ?? 16, M = t.margin ?? 0
   const [r, c] = spec
   g.drawImage(rec.img, c * (T + M), r * (T + M), T, T, dx, dy, dw ?? T, dh ?? T)
+  return true
+}
+
+// ── 사용자가 놓는 가구 (Kenney Roguelike Indoors, CC0) ────────────
+// 위의 sprites 는 "그 테마가 기본으로 그리는 가구"다. 여기는 다르다 —
+// 사용자가 직접 놓은 가구는 테마를 바꿔도 그대로 남아야 하므로
+// 테마 밖에 두고 항상 이 시트 한 장만 본다.
+// 대신 테마마다 decor 색을 얇게 덧칠해 그 방 조명에 맞춘다.
+export const DECOR_SHEET = '/assets/kenney-indoor/tiles.png'
+export const DECOR_TILE = 16
+const DECOR_MARGIN = 1
+const DECOR_ROWS = 18, DECOR_COLS = 27   // 시트는 가로 27칸 × 세로 18칸이다
+
+const decorCache = new Map()   // `행,열|색|농도` → 보정해 둔 16×16 캔버스
+
+/** 테마 보정을 입힌 타일. 보정이 없는 테마면 null (시트에서 바로 그린다). */
+function decorTile(img, r, c, t) {
+  if (!t.decor) return null
+  const key = `${r},${c}|${t.decor}|${t.decorMix ?? 0.3}`
+  const hit = decorCache.get(key)
+  if (hit) return hit
+  const T = DECOR_TILE
+  const cv = document.createElement('canvas')
+  cv.width = T; cv.height = T
+  const cg = cv.getContext('2d')
+  cg.imageSmoothingEnabled = false
+  cg.drawImage(img, c * (T + DECOR_MARGIN), r * (T + DECOR_MARGIN), T, T, 0, 0, T, T)
+  cg.globalCompositeOperation = 'source-atop'   // 그림이 있는 픽셀에만 덧칠
+  cg.globalAlpha = t.decorMix ?? 0.3
+  cg.fillStyle = t.decor
+  cg.fillRect(0, 0, T, T)
+  decorCache.set(key, cv)
+  return cv
+}
+
+/** 시트 밖 좌표를 거른다. 설정 파일이 손상돼도 엉뚱한 칸을 그리지 않게. */
+export function validDecor(spec) {
+  return Array.isArray(spec) && spec.length === 2 &&
+    Number.isInteger(spec[0]) && spec[0] >= 0 && spec[0] < DECOR_ROWS &&
+    Number.isInteger(spec[1]) && spec[1] >= 0 && spec[1] < DECOR_COLS
+}
+
+/** 놓아둔 가구 한 칸. 시트가 아직이면 false — 호출부가 다음 프레임에 다시 부른다. */
+export function drawDecor(g, spec, t, dx, dy, dw, dh) {
+  if (!validDecor(spec)) return false
+  const rec = loadSheet(DECOR_SHEET)
+  if (!rec.ready) return false
+  const T = DECOR_TILE
+  const [r, c] = spec
+  const cv = decorTile(rec.img, r, c, t)
+  if (cv) g.drawImage(cv, 0, 0, T, T, dx, dy, dw ?? T, dh ?? T)
+  else g.drawImage(rec.img, c * (T + DECOR_MARGIN), r * (T + DECOR_MARGIN), T, T, dx, dy, dw ?? T, dh ?? T)
   return true
 }
 

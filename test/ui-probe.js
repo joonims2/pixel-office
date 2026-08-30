@@ -321,7 +321,11 @@ window.__uiProbe = async function () {
     const keep = O.roster
     const cwd0 = keep[0]?.cwd ?? null
     if (cwd0) {
-      const 상태들 = ['asleep', 'idle', 'working', 'blocked', 'error']
+      // 앞선 테마 검사가 아무 테마나 남겨 두면 여기 결과가 그때그때 달라진다.
+    // 실제로 이 검사는 어떤 테마가 걸렸느냐에 따라 통과·실패가 갈리고 있었다
+    const themeWas = O.themeId
+    O.setTheme('wood'); await wait(250)
+    const 상태들 = ['asleep', 'idle', 'working', 'blocked', 'error']
       O.setRoster(상태들.map((st, i) => ({ ...keep[0], name: '검사' + i, state: st, look: null, status: null })))
       await wait(400)
       const 밝기 = {}
@@ -339,25 +343,45 @@ window.__uiProbe = async function () {
         // 깜빡임 주기는 프레임 20 이다. rAF 횟수로 세면 부하가 걸린 화면에서
         // 한 주기도 못 돌고 끝나 '안 깜빡인다' 로 잘못 잡힌다 — 프레임이 실제로
         // 세 주기를 돌 때까지 본다 (안 돌면 시간으로 끊는다)
-        const l = []
+        const l = [], warm = []
         const f0 = O.frame, t0 = performance.now()
         while (O.frame - f0 < 60 && performance.now() - t0 < 2000) {
           const d = g2.getImageData(px, py, 1, 1).data
           l.push(Math.round(0.299 * d[0] + 0.587 * d[1] + 0.114 * d[2]))
+          warm.push(d[0] - d[2])              // 빨강 − 파랑. 따뜻하면 양수
           await new Promise(r => requestAnimationFrame(r))
         }
-        밝기[st] = { min: Math.min(...l), max: Math.max(...l), 돈프레임: Math.round(O.frame - f0) }
+        밝기[st] = { min: Math.min(...l), max: Math.max(...l),
+                    warm: Math.max(...warm), 돈프레임: Math.round(O.frame - f0) }
       }
       O.setRoster(keep); await wait(200)
       const b = 밝기
       ok('자는 자리는 화면이 꺼져 있다', b.asleep && b.asleep.max < b.idle.min,
          `asleep ${b.asleep?.max} vs idle ${b.idle?.min}`)
+      // 갈라지기만 해선 부족하다 — 한 번 0.58 로 섞어 뒀더니 켜졌는데도 꺼진 것처럼 어두웠다
+      ok('깨어 있는 자리는 눈에 띄게 밝다', b.asleep && b.idle.min - b.asleep.max > 25,
+         `차이 ${b.idle?.min - b.asleep?.max}`)
+      ok('일하는 자리가 조용한 자리보다 늘 밝다', b.working && b.working.min >= b.idle.max,
+         `working ${b.working?.min} vs idle ${b.idle?.max}`)
       ok('일하는 자리는 화면이 깜빡인다', b.working && b.working.max - b.working.min > 6,
          `${b.working?.min}~${b.working?.max} · ${b.working?.돈프레임}프레임 돎`)
-      ok('막힌 자리가 일하는 자리보다 눈에 띈다', b.blocked && b.blocked.max > b.working.max,
-         `blocked ${b.blocked?.max} vs working ${b.working?.max}`)
+      // 밝기로 줄 세울 수 없다 — screenOn 이 밝은 테마(dark #66e0c8 = 185)에서는
+      // 일하는 화면이 막힘색(#e0a95c = 177)보다 원래 밝다. 사람이 실제로 가르는 건 색이다
+      ok('막힌 자리는 따뜻한 색, 일하는 자리는 찬 색이다',
+         b.blocked && b.blocked.warm > 30 && b.working.warm < 0,
+         `blocked warm ${b.blocked?.warm} · working warm ${b.working?.warm}`)
+      ok('오류도 따뜻한 색이다', b.error && b.error.warm > 30, `error warm ${b.error?.warm}`)
+      ok('막힌 화면이 흐리지 않다', b.blocked && b.blocked.max > 120, `${b.blocked?.max}`)
       ok('오류도 깜빡여서 구분된다', b.error && b.error.max - b.error.min > 6,
          `${b.error?.min}~${b.error?.max}`)
+
+      // 픽셀은 한 테마에서만 재지만, 색이 갈리는 건 다섯 테마 전부에서 참이어야 한다
+      const cool = h => { const n = parseInt(h.slice(1), 16); return ((n >> 16) & 255) - (n & 255) < 0 }
+      const 안갈리는테마 = Object.entries(THEMES).filter(([, t]) => !cool(t.screenOn)).map(([k]) => k)
+      ok('모든 테마에서 작업색은 찬 색이다 (경고색은 따뜻한 색)',
+         안갈리는테마.length === 0, 안갈리는테마.join(', '))
+
+      O.setTheme(themeWas); await wait(200)
     } else {
       results.push({ name: '모니터 상태색 (캐릭터 없음)', ok: true, detail: 'skip' })
     }
@@ -871,6 +895,287 @@ window.__uiProbe = async function () {
     $('#targetPicker').hidden = true
   } else {
     results.push({ name: '여러 명 전송 (캐릭터 2명 미만)', ok: true, detail: 'skip' })
+  }
+
+  // ── 꾸미기 (가구 배치) ────────────────────────────────
+  // 상태는 서버가 들고 있으니, 검사가 끝나면 놓았던 걸 도로 치운다
+  {
+    const A = window.__app
+    const btn = $('#decorBtn')
+    const pal = $('#palette')
+    btn.click(); await wait(250)
+    ok('🪑 를 누르면 팔레트가 뜬다', !pal.hidden)
+    ok('꾸미기 버튼이 켜진 티가 난다', btn.classList.contains('on'))
+    ok('팔레트가 사무실 칸을 넘치지 않는다',
+       pal.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom + 1)
+
+    const tabs = [...document.querySelectorAll('.pal-tab')]
+    ok('가구 묶음 탭이 나온다', tabs.length >= 5, `tabs=${tabs.length}`)
+
+    const items = [...document.querySelectorAll('.pal-item')]
+    ok('묶음 안에 가구 칸이 있다', items.length > 0, `items=${items.length}`)
+    const drawn = items.filter(b => {
+      const c = b.querySelector('canvas')
+      if (!c) return false
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 8) return true
+      return false
+    })
+    ok('가구 칸에 그림이 그려져 있다', drawn.length === items.length, `${drawn.length}/${items.length}`)
+
+    // 월드 좌표 → 화면 좌표
+    const boss = O.layout.boxes.find(b => b.kind === 'boss')
+    const rect = () => cv.getBoundingClientRect()
+    const at = (wx, wy) => {
+      const r = rect()
+      return { clientX: r.left + (wx + O.layout.cam.x) * O.scale * (r.width / cv.width),
+               clientY: r.top + (wy + O.layout.cam.y) * O.scale * (r.height / cv.height) }
+    }
+    const count = () => (O.decor.boss ?? []).length
+    const before = count()
+
+    // 팔레트에서 집어 사무실에 놓는다
+    items[0].dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, cancelable: true }))
+    ok('가구를 누르면 손에 들린다', !!O.decorHeld, String(O.decorHeld))
+    const spot = at(boss.x + boss.w / 2, boss.y + boss.h / 2)
+    dispatchEvent(new PointerEvent('pointermove', { bubbles: true, ...spot }))
+    ok('놓일 자리가 격자에 맞는다', O.decorGhost && O.decorGhost.x % 16 === 0 && O.decorGhost.y % 16 === 0,
+       JSON.stringify(O.decorGhost))
+    dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, ...spot }))
+    await wait(120)
+    ok('사무실을 누르면 가구가 놓인다', count() === before + 1, `${before} → ${count()}`)
+    ok('한 번 든 가구는 계속 들려 있다', !!O.decorHeld)
+
+    O.dropDecor(); await wait(60)
+    ok('Esc 자리에서 손을 비울 수 있다', !O.decorHeld)
+
+    // 놓인 걸 끌어 옮긴다 — 개수는 그대로, 자리만 달라진다
+    const placed = (O.decor.boss ?? []).at(-1)
+    const from = at(boss.x + placed.x + 8, boss.y + placed.y + 8)
+    cv.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, cancelable: true, ...from }))
+    ok('놓인 가구를 집어 들 수 있다', !!O.decorHeld, String(O.decorHeld))
+    const to = at(boss.x + placed.x + 8, boss.y + placed.y + 40)
+    dispatchEvent(new PointerEvent('pointermove', { bubbles: true, ...to }))
+    dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, ...to }))
+    await wait(120)
+    const moved = (O.decor.boss ?? []).at(-1)
+    ok('끌어 옮기면 개수는 그대로다', count() === before + 1, `${count()}`)
+    ok('끌어 옮기면 자리가 바뀐다', moved && moved.y !== placed.y, `${placed?.y} → ${moved?.y}`)
+    ok('옮기고 나면 손이 빈다', !O.decorHeld)
+
+    // 지우개
+    $('#palErase').click(); await wait(60)
+    ok('지우개가 켜진다', O.decorErase)
+    const on = at(boss.x + moved.x + 8, boss.y + moved.y + 8)
+    dispatchEvent(new PointerEvent('pointermove', { bubbles: true, ...on }))
+    cv.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, cancelable: true, ...on }))
+    await wait(120)
+    ok('지우개로 누르면 치워진다', count() === before, `${count()} (원래 ${before})`)
+    $('#palErase').click(); await wait(60)
+
+    btn.click(); await wait(250)
+    ok('꾸미기를 끄면 팔레트가 사라진다', pal.hidden)
+    ok('꾸미기를 끄면 배치 모드도 풀린다', !O.decorMode)
+  }
+
+  // ── 던지기 ────────────────────────────────────────────
+  {
+    // Z 는 '이동 중일 때' 만 던진다. 앞 검사에서 캐릭터를 눌러 대화 모드로 들어가 있으면
+    // Z 가 글자로 가는 게 맞는 동작이므로, 먼저 이동 모드로 빠져나온다
+    $('#input').blur(); await wait(60)
+    const home = { x: O.me.x, y: O.me.y, dir: O.me.dir }
+    O.throws.length = 0
+    O.me.x = 60; O.me.y = 96; O.me.dir = 1
+    O.throwCool = 0
+    const zKey = () => dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyZ', bubbles: true, cancelable: true }))
+
+    const seq0 = O.me.throwSeq ?? 0
+    zKey(); await wait(30)
+    ok('Z 를 누르면 던진다', O.throws.length === 1, `throws=${O.throws.length}`)
+    ok('던진 번호가 오른다', (O.me.throwSeq ?? 0) === seq0 + 1)
+
+    // 포물선 — 올라갔다 내려온다
+    const zs = []
+    for (let i = 0; i < 9; i++) { await wait(70); zs.push(O.throws[0]?.z ?? -1) }
+    const top = Math.max(...zs)
+    ok('던진 것이 떴다가 떨어진다', top > 12 && zs[zs.length - 1] < top, zs.map(v => Math.round(v)).join('>'))
+
+    await wait(900)
+    ok('땅에 닿으면 사라진다', O.throws.length === 0, `throws=${O.throws.length}`)
+
+    // 연타해도 화면을 안 뒤덮는다
+    for (let i = 0; i < 40; i++) { O.throwCool = 0; zKey() }
+    await wait(30)
+    ok('연타해도 개수에 상한이 있다', O.throws.length <= 12, `throws=${O.throws.length}`)
+    O.throws.length = 0
+
+    // 대화 중에는 안 던진다 — Z 는 글자다
+    const inp = $('#input')
+    if (!inp.disabled) {
+      inp.focus({ preventScroll: true })
+      O.throwCool = 0
+      zKey(); await wait(30)
+      ok('대화 중에는 Z 를 눌러도 안 던진다', O.throws.length === 0, `throws=${O.throws.length}`)
+      inp.blur()
+    } else {
+      results.push({ name: '대화 중에는 Z 를 눌러도 안 던진다 (입력창 잠김)', ok: true, detail: 'skip' })
+    }
+    O.throws.length = 0
+
+    // 종류 고르기
+    const before = O.myThrow
+    $('#themeBtn').click(); await wait(150)
+    const tab = [...document.querySelectorAll('.tab[data-ttab]')].find(b => b.dataset.ttab === 'throw')
+    ok('모양 창에 던지는 것 탭이 있다', !!tab)
+    tab.click(); await wait(200)
+    const chips = [...document.querySelectorAll('#throwChips button')]
+    ok('던질 것 목록이 나온다', chips.length >= 4, `chips=${chips.length}`)
+    ok('칸마다 그림이 그려져 있다', chips.every(b => {
+      const c = b.querySelector('canvas')
+      if (!c) return false
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 8) return true
+      return false
+    }))
+    const other = chips.find(b => !b.classList.contains('on'))
+    other.click(); await wait(120)
+    ok('고르면 바뀐다', O.myThrow !== before, `${before} → ${O.myThrow}`)
+    ok('고른 것이 이 컴퓨터에 남는다', (() => { try { return localStorage.getItem('po.throw') === O.myThrow } catch { return true } })())
+    $('#doneTheme').click(); await wait(150)
+
+    O.throwCool = 0
+    zKey(); await wait(30)
+    ok('고른 종류로 던진다', O.throws[0]?.kind === O.myThrow, `${O.throws[0]?.kind}`)
+    O.throws.length = 0
+    O.me.x = home.x; O.me.y = home.y; O.me.dir = home.dir
+  }
+
+  // ── 사용량 게이지 · 한도 띠 · 정전 · 예약 표식 ─────────
+  // 서버를 건드리지 않고 화면 쪽만 본다. 상태를 직접 밀어 넣고 그림을 확인한다.
+  {
+    const A = window.__app
+    const keep = { usage: A.state.usage, limit: A.state.limit, schedules: A.state.schedules }
+    const bar = $('#limitBar')
+    const box = $('#usageBar')
+
+    // ① 평소 — 게이지 두 줄, 띠 없음
+    A.setState({
+      usage: { fiveHour: 0.42, sevenDay: 0.53,
+               fiveHourResetsAt: Math.floor((Date.now() + 3600_000) / 1000),
+               sevenDayResetsAt: Math.floor((Date.now() + 3 * 86400_000) / 1000) },
+      limit: { stopPct: 0.95, warnPct: 0.8, over: null, waiting: 0 },
+      schedules: [],
+    })
+    await wait(120)
+    const rows = [...box.querySelectorAll('.ug')]
+    ok('사용량 두 가지가 다 나온다', rows.length === 2, `rows=${rows.length}`)
+    ok('좁은 화면에서도 숫자는 남는다',
+       rows.every(r => r.querySelector('.v')?.getBoundingClientRect().width > 0),
+       rows.map(r => Math.round(r.querySelector('.v')?.getBoundingClientRect().width ?? -1)).join(','))
+    // style.width 만 보면 CSS 가 뭉개도 통과한다 — 실제로 칠해진 크기를 잰다.
+    // 실제로 .bar 라는 이름이 헤더 규칙과 부딪혀 채움 높이가 0 이 된 적이 있다.
+    // 좁은 화면에서는 막대를 일부러 접으므로 그때는 이 검사를 건너뛴다.
+    const ubar = rows[0]?.querySelector('.ubar')
+    const barShown = ubar && getComputedStyle(ubar).display !== 'none'
+    if (barShown) {
+      const fr = ubar.querySelector('i').getBoundingClientRect()
+      const br = ubar.getBoundingClientRect()
+      ok('게이지 막대가 값만큼 실제로 칠해진다',
+         fr.height >= 3 && fr.height <= 9 && Math.abs(fr.width / br.width - 0.42) < 0.06,
+         `채움 ${Math.round(fr.width)}x${Math.round(fr.height)} / 막대 ${Math.round(br.width)}x${Math.round(br.height)}`)
+      ok('막대가 헤더 규칙에 부풀지 않는다', br.height <= 9, `${Math.round(br.height)}px`)
+    } else {
+      results.push({ name: '게이지 막대 (좁은 화면이라 접힘)', ok: true, detail: 'skip' })
+      results.push({ name: '막대 부풀지 않음 (좁은 화면이라 접힘)', ok: true, detail: 'skip' })
+    }
+    ok('헤더 제목이 두 줄로 접히지 않는다',
+       $('header.bar h1').getBoundingClientRect().height < 30,
+       `${Math.round($('header.bar h1').getBoundingClientRect().height)}px`)
+    ok('평소에는 한도 띠가 없다', bar.hidden)
+    ok('평소에는 정전이 아니다', !O.blackout)
+    ok('게이지가 한 줄로 접히지 않았다', !box.classList.contains('flat'))
+
+    // ② 경고 — 색이 바뀐다
+    A.setState({ usage: { ...A.state.usage, fiveHour: 0.85 } })
+    await wait(120)
+    ok('80%를 넘으면 게이지가 경고색이 된다',
+       [...box.querySelectorAll('.ug')][0]?.classList.contains('warn'))
+
+    // ③ 초과 — 띠 + 정전 + 게이지 접힘
+    const until = Date.now() + 72 * 60_000
+    A.setState({
+      usage: { ...A.state.usage, fiveHour: 0.99 },
+      limit: { stopPct: 0.95, warnPct: 0.8, over: { window: 'fiveHour', until }, waiting: 3 },
+    })
+    await wait(150)
+    ok('초과하면 헤더 아래 띠가 나온다', !bar.hidden)
+    ok('띠가 언제 풀리는지 알려 준다', /풀립니다/.test(bar.textContent), bar.textContent.slice(0, 60))
+    ok('띠가 남은 시간도 같이 보여 준다', /\d+시간|\d+분 뒤/.test(bar.textContent), bar.textContent.slice(0, 80))
+    ok('띠가 대기 중인 예약 수를 보여 준다', /예약 3건/.test(bar.textContent))
+    ok('띠가 자동 재개를 알려 준다', /자동 재개/.test(bar.textContent))
+    ok('초과하면 사무실이 정전된다', O.blackout)
+    ok('초과하면 게이지가 한 줄로 접힌다', box.classList.contains('flat'))
+    ok('띠는 사무실과 기록창을 함께 가로지른다',
+       Math.abs(bar.getBoundingClientRect().width - document.documentElement.clientWidth) < 2,
+       `${Math.round(bar.getBoundingClientRect().width)} vs ${document.documentElement.clientWidth}`)
+    ok('띠가 헤더 바로 아래에 온다',
+       Math.abs(bar.getBoundingClientRect().top - $('header.bar').getBoundingClientRect().bottom) < 2)
+
+    // ④ 주간 초과도 정전이다 — 못 쓰는 상태는 마찬가지라서
+    A.setState({ limit: { ...A.state.limit, over: { window: 'sevenDay', until: Date.now() + 3 * 86400_000 } } })
+    await wait(150)
+    ok('주간 초과도 정전이다', O.blackout)
+    ok('며칠 가는 한도는 날짜까지 적는다', /월 \d+일/.test(bar.textContent), bar.textContent.slice(0, 70))
+
+    // ⑤ 풀리면 되돌아온다
+    A.setState({ limit: { stopPct: 0.95, warnPct: 0.8, over: null, waiting: 0 } })
+    await wait(150)
+    ok('풀리면 띠가 사라진다', bar.hidden)
+    ok('풀리면 정전이 끝난다', !O.blackout)
+
+    // ⑥ 예약 표식
+    const who = O.roster[0]?.name
+    if (who) {
+      const next = Date.now() + 20 * 60_000
+      A.setState({ schedules: [{ id: 't1', who, cron: '*/20 * * * *', prompt: '해', note: '검사',
+                                 enabled: true, nextRunAt: next, when: '20분마다' }] })
+      await wait(150)
+      ok('예약이 있는 캐릭터가 사무실에 표시된다', O.sched.get(who)?.next === next,
+         JSON.stringify([...O.sched]))
+      A.pickByName(who); await wait(250)
+      const head = $('#chatHead').textContent
+      ok('기록창 머리글에 정확한 시각과 남은 시간이 같이 나온다',
+         /다음 예약/.test(head) && /\d+분 뒤/.test(head), head.slice(0, 90))
+
+      A.setState({ limit: { stopPct: 0.95, warnPct: 0.8, over: { window: 'fiveHour', until: Date.now() + 600_000 }, waiting: 1 } })
+      await wait(150)
+      ok('한도에 걸리면 표식이 멈춤으로 바뀐다', O.sched.get(who)?.held === true)
+      ok('머리글도 한도로 멈췄다고 알려 준다', /한도가 풀리면/.test($('#chatHead').textContent))
+      A.setState({ limit: { stopPct: 0.95, warnPct: 0.8, over: null, waiting: 0 } })
+      await wait(120)
+    } else {
+      results.push({ name: '예약 표식 (캐릭터 없음)', ok: true, detail: 'skip' })
+    }
+
+    // ⑦ 전자시계 가구
+    const clock = [...document.querySelectorAll('.pal-item')]
+    $('#decorBtn').click(); await wait(200)
+    const tab = [...document.querySelectorAll('.pal-tab')].find(b => b.textContent === '특별')
+    ok('팔레트에 특별 묶음이 있다', !!tab)
+    tab?.click(); await wait(200)
+    const clockBtn = document.querySelector('.pal-item[data-id="clock"]')
+    ok('팔레트에 전자시계가 있다', !!clockBtn)
+    if (clockBtn) {
+      const cv = clockBtn.querySelector('canvas')
+      const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data
+      let on = 0
+      for (let i = 3; i < d.length; i += 4) if (d[i] > 8) on++
+      ok('전자시계가 그려진다', on > 40, `칠해진 픽셀 ${on}`)
+    }
+    $('#decorBtn').click(); await wait(200)
+
+    A.setState(keep)
+    await wait(120)
   }
 
   removeEventListener('error', onErr)

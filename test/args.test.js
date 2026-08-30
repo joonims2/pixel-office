@@ -1,7 +1,8 @@
 // 명령줄 조립. 여기가 틀어지면 데스크톱 앱과 다르게 돌아간다.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildArgs, userTurn } from '../src/claude-args.js'
+import { readFileSync } from 'node:fs'
+import { buildArgs, userTurn, OFFICE_TOOLS } from '../src/claude-args.js'
 
 const has = (a, f) => a.includes(f)
 const valOf = (a, f) => a[a.indexOf(f) + 1]
@@ -57,13 +58,35 @@ test('office MCP 도구를 붙이고 허용 목록에 넣는다', () => {
   const a = buildArgs({ name: '가' })
   const cfg = JSON.parse(valOf(a, '--mcp-config'))
   assert.ok(cfg.mcpServers.office.command)
-  assert.match(valOf(a, '--allowedTools'), /mcp__office__set_status/)
+  const allowed = valOf(a, '--allowedTools')
+  // 허용 목록에서 빠진 도구는 부를 때마다 권한 창이 뜬다. 도구를 늘리면 여기도 늘어야 한다
+  for (const t of OFFICE_TOOLS) {
+    assert.match(allowed, new RegExp(`mcp__office__${t}(,|$)`), `허용 목록에 ${t} 가 없다`)
+  }
 })
 
-test('officeTools:false 면 MCP 를 안 붙인다', () => {
+test('MCP 서버가 실제로 내놓는 도구와 허용 목록이 일치한다', () => {
+  // 도구를 추가하고 허용 목록에 안 넣는 실수를 여기서 잡는다
+  const src = readFileSync(new URL('../src/office-mcp.cjs', import.meta.url), 'utf8')
+  const declared = [...src.matchAll(/^\s*name: '([a-z_]+)',$/gm)].map(m => m[1])
+  assert.deepEqual([...declared].sort(), [...OFFICE_TOOLS].sort())
+})
+
+test('예약을 어떻게 걸어야 하는지 캐릭터에게 알려 준다', () => {
+  const a = buildArgs({ name: '가' })
+  const brief = valOf(a, '--append-system-prompt')
+  assert.match(brief, /schedule_self/)
+  // 왜 CronCreate 를 쓰면 안 되는지까지 말해야 한다 — 안 그러면 하던 대로 한다
+  assert.match(brief, /CronCreate/)
+  assert.match(brief, /ScheduleWakeup/)
+  assert.match(brief, /사라지/)   // 왜 안 되는지를 말해야 한다
+})
+
+test('officeTools:false 면 MCP 도, 안내도 안 붙인다', () => {
   const a = buildArgs({ name: '가', officeTools: false })
   assert.ok(!has(a, '--mcp-config'))
   assert.ok(!has(a, '--allowedTools'))
+  assert.ok(!has(a, '--append-system-prompt'))
 })
 
 test('게이트가 있으면 플러그인 경로가 하나 더 붙는다', () => {

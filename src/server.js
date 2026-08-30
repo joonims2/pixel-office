@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { WebSocketServer } from 'ws'
 import { networkInterfaces } from 'node:os'
 import { Roster } from './roster.js'
+import { Schedules } from './schedules.js'
 import * as config from './config.js'
 import { indexSessions, recentFolders } from './sessions.js'
 import { listDirs, safeDir } from './browse.js'
@@ -36,6 +37,23 @@ function tokenOf(req, url) {
   return m ? decodeURIComponent(m[1]) : null
 }
 
+/**
+ * 브라우저가 보낸 가구 목록을 믿지 않고 걸러 낸다.
+ * 좌표는 논리 px 이고, 어떤 방도 사무실 전체보다 크지 않으므로 넉넉히 잡아도 이 범위면 된다.
+ */
+function cleanDecor(items) {
+  if (!Array.isArray(items)) return []
+  const out = []
+  for (const v of items) {
+    const id = String(v?.id ?? '')
+    if (!/^[a-zA-Z0-9]{1,32}$/.test(id)) continue
+    const n = (x) => Math.max(-4000, Math.min(4000, Math.round(Number(x) || 0)))
+    out.push({ id, x: n(v?.x), y: n(v?.y) })
+    if (out.length >= 200) break
+  }
+  return out
+}
+
 /** @returns {null | 'closed' | 'badToken'} 거부 사유 */
 function denyReason(remoteAddress, token) {
   if (isLoopback(remoteAddress)) return null          // 이 컴퓨터는 언제나 통과
@@ -48,6 +66,128 @@ function denyReason(remoteAddress, token) {
 process.env.PO_URL = `http://127.0.0.1:${PORT}/api/tool`
 
 const roster = new Roster()
+
+// ── 예약 ────────────────────────────────────────────────
+// 클로드 코드의 예약(CronCreate·ScheduleWakeup)은 그 프로세스 메모리에만 살아서
+// 캐릭터를 재우는 순간 사라진다. 그래서 오피스가 대신 들고 있는다.
+const schedules = new Schedules({ roster })
+
+// 계정 한도가 얼마나 차면 멈출지. 100 으로 두면 마지막 작업이 중간에 잘린다.
+const LIMIT_STOP = 0.95
+const LIMIT_WARN = 0.80
+
+/** 지금 계정 한도에 걸려 있나 — 걸려 있으면 {window, until} */
+function limitState() {
+  const u = roster.usage
+  const now = Date.now()
+  // 초기화 시각이 지났으면 이미 풀린 것으로 본다.
+  // 사용량은 살아 있는 claude 프로세스의 rate_limit_event 로만 오는데, 한도 때문에
+  // 전부 멈춰 두면 그 소식을 들을 길이 없다. 그래서 시각을 보고 우리가 먼저 푼다 —
+  // 아직 안 풀렸다면 다음 실행이 다시 한도에 걸려 도로 잠긴다.
+  const over = (util, resetsAt) =>
+    util != null && util >= LIMIT_STOP && !(resetsAt && now > resetsAt * 1000)
+
+  if (over(u?.sevenDay, u?.sevenDayResetsAt)) {
+    return { window: 'sevenDay', until: u.sevenDayResetsAt ? u.sevenDayResetsAt * 1000 : null }
+  }
+  if (over(u?.fiveHour, u?.fiveHourResetsAt)) {
+    return { window: 'fiveHour', until: u.fiveHourResetsAt ? u.fiveHourResetsAt * 1000 : null }
+  }
+  return null
+}
+
+/** 화면에 보낼 한도 상태. 한도는 계정 전체가 나눠 쓰므로 캐릭터별이 아니라 하나뿐이다. */
+function limitOut() {
+  const st = limitState()
+  return {
+    stopPct: LIMIT_STOP, warnPct: LIMIT_WARN,
+    over: st,
+    waiting: st ? schedules.waitingCount() : 0,
+  }
+}
+
+// 재우면 예약이 죽으므로, 예약이 걸린 캐릭터는 유휴 잠자기에서 빼 준다
+roster.keepAwake = name => schedules.hasFor(name)
+// 캐릭터가 없어지거나 이름이 바뀌면 예약도 따라간다
+roster.on('removed', name => { if (schedules.removeOwner(name)) broadcastSchedules() })
+roster.on('renamed', ({ from, to }) => { if (schedules.renameOwner(from, to)) broadcastSchedules() })
+
+function broadcastSchedules() {
+  broadcast({ type: 'schedules', items: schedules.list(), limit: limitOut() })
+}
+
+/** 캐릭터가 자기 예약을 만지는 통로. who 는 오피스가 붙여 준 이름이라 위조할 수 없다. */
+function handleCharSchedule(m) {
+  const who = String(m.who ?? '')
+  if (!roster.get(who)) return { ok: false, text: '오피스에 없는 캐릭터입니다' }
+
+  if (m.kind === 'list_my_schedules') {
+    const mine = schedules.list().filter(it => it.who === who)
+    if (!mine.length) return { ok: true, text: '걸린 예약이 없습니다.' }
+    const lines = mine.map(it =>
+      `${it.id}  ${it.when}  ${it.enabled ? '' : '(꺼짐) '}${it.nextRunAt ? `다음 ${new Date(it.nextRunAt).toLocaleString('ko-KR')}` : ''}  ${it.note || it.prompt.slice(0, 40)}`)
+    return { ok: true, text: `예약 ${mine.length}건\n` + lines.join('\n') }
+  }
+
+  if (m.kind === 'cancel_schedule') {
+    const it = schedules.items.find(x => x.id === String(m.id ?? ''))
+    if (!it || it.who !== who) return { ok: false, text: '내 예약 중에 그 id 가 없습니다' }
+    schedules.remove(it.id)
+    broadcastSchedules()
+    return { ok: true, text: '지웠습니다.' }
+  }
+
+  // schedule_self
+  try {
+    const after = Number(m.after_minutes)
+    const hasAfter = Number.isFinite(after)
+    if (hasAfter && (after < 1 || after > 10080)) {
+      return { ok: false, text: 'after_minutes 는 1~10080(7일) 사이여야 합니다' }
+    }
+    const item = schedules.add({
+      who,
+      cron: hasAfter ? null : m.cron,
+      fireAt: hasAfter ? Date.now() + after * 60_000 : null,
+      prompt: m.prompt,
+      note: m.note,
+    })
+    broadcastSchedules()
+    wakeScheduled()
+    const when = item.fireAt
+      ? new Date(item.fireAt).toLocaleString('ko-KR')
+      : `${item.cron} (다음 ${new Date(item.nextRunAt).toLocaleString('ko-KR')})`
+    return { ok: true, text: `예약했습니다. id=${item.id} · ${when}\n이 예약은 파일로 남아서 내가 종료돼도 살아남습니다.` }
+  } catch (e) {
+    return { ok: false, text: String(e?.message ?? e) }
+  }
+}
+
+/**
+ * 예약이 걸린 캐릭터를 깨워 둔다.
+ * "안 재운다" 만으로는 부족하다 — 서버를 다시 켜면 전부 asleep 로 시작하기 때문에,
+ * 켤 때 한 번 깨워 두지 않으면 예약 시각이 와도 아무도 없다.
+ * 한도에 걸려 있는 동안에는 깨우지 않는다.
+ */
+function wakeScheduled() {
+  if (limitState()) return
+  for (const name of schedules.whoHas()) {
+    const c = roster.get(name)
+    if (c && !c.isAwake) roster.wake(name)
+  }
+}
+
+// 한도는 살아 있는 프로세스에서만 소식이 오므로, 시각이 지나 풀렸는지는 우리가 세어야 한다
+setInterval(() => {
+  const before = JSON.stringify(schedules.limited)
+  const now = limitState()
+  schedules.setLimited(now)
+  if (JSON.stringify(now) !== before) {
+    broadcastSchedules()
+    if (!now) wakeScheduled()      // 풀렸다 — 기다리던 캐릭터를 다시 깨운다
+  }
+}, 30_000).unref?.()
+schedules.on('change', () => broadcastSchedules())
+schedules.on('fired', ({ who, at }) => broadcast({ type: 'scheduleFired', who, at }))
 const clients = new Set()
 
 // 접속한 기기들. 서로의 캐릭터가 보이도록 위치를 중계한다.
@@ -61,8 +201,8 @@ function guestList() {
   const now = Date.now()
   return [...guests.values()]
     .filter(g => g.ready && now - g.at < GUEST_STALE)
-    .map(({ id, name, look, x, y, dir, say, jumpSeq }) =>
-      ({ id, name, look, x, y, dir, say, jumpSeq }))
+    .map(({ id, name, look, x, y, dir, say, jumpSeq, throwSeq, throwKind, throwDir }) =>
+      ({ id, name, look, x, y, dir, say, jumpSeq, throwSeq, throwKind, throwDir }))
 }
 function reapGuests() {
   const now = Date.now()
@@ -270,6 +410,11 @@ const server = createServer(async (req, res) => {
     if (p === '/api/tool' && req.method === 'POST') {
       const body = await new Promise(r => { let b = ''; req.on('data', c => (b += c)); req.on('end', () => r(b)) })
       let m; try { m = JSON.parse(body) } catch { return json(res, 400, { error: 'bad json' }) }
+      // 캐릭터가 스스로 거는 예약. 자기 것만 만지게 who 를 그대로 쓴다 —
+      // 남의 예약을 건드릴 방법이 없어야 한다
+      if (m.kind === 'schedule_self' || m.kind === 'list_my_schedules' || m.kind === 'cancel_schedule') {
+        return json(res, 200, handleCharSchedule(m))
+      }
       const ok = roster.toolReport(m.who, m.kind, String(m.text ?? '').slice(0, 200))
       return json(res, ok ? 200 : 404, { ok })
     }
@@ -338,7 +483,13 @@ roster.on('event', ev => {
   broadcast({ type: 'event', ...ev })
 })
 roster.on('roster', () => broadcast({ type: 'roster', roster: rosterOut() }))
-roster.on('usage', u => broadcast({ type: 'usage', usage: u }))
+roster.on('usage', u => {
+  broadcast({ type: 'usage', usage: u })
+  // 한도가 차면 예약을 멈추고, 풀리면 알아서 다시 돈다
+  const before = JSON.stringify(schedules.limited)
+  schedules.setLimited(limitState())
+  if (JSON.stringify(schedules.limited) !== before) broadcastSchedules()
+})
 
 wss.on('connection', (ws, req) => {
   const u = new URL(req.url ?? '/ws', 'http://x')
@@ -350,7 +501,9 @@ wss.on('connection', (ws, req) => {
   ws.send(JSON.stringify({ type: 'access', lanEnabled: c.lanEnabled, token: c.token, addresses: lanAddresses(), port: PORT }))
   ws.send(JSON.stringify({ type: 'roster', roster: rosterOut() }))
   ws.send(JSON.stringify({ type: 'seats', def: c.seats, byCwd: c.seatsByCwd }))
+  ws.send(JSON.stringify({ type: 'decor', all: c.decor ?? {} }))
   ws.send(JSON.stringify({ type: 'usage', usage: roster.usage }))
+  ws.send(JSON.stringify({ type: 'schedules', items: schedules.list(), limit: limitOut() }))
   // 앱·터미널에서 한 대화를 전사에서 끌어오고, 밀린 앱 날짜도 같이 채운다
   syncAllLogs()
   for (const c of roster.list()) if (c.sessionId) backfillAppRecord(c.sessionId)
@@ -382,6 +535,9 @@ wss.on('connection', (ws, req) => {
           if (m.dir === 1 || m.dir === -1) g.dir = m.dir
           g.say = typeof m.say === 'string' ? m.say.slice(0, 140) : ''
           if (Number.isFinite(m.jumpSeq)) g.jumpSeq = m.jumpSeq
+          if (Number.isFinite(m.throwSeq)) g.throwSeq = m.throwSeq
+          if (typeof m.throwKind === 'string') g.throwKind = m.throwKind.slice(0, 24)
+          if (m.throwDir === 1 || m.throwDir === -1) g.throwDir = m.throwDir
           g.at = Date.now()
           g.ready = g.x != null && g.y != null   // 자리를 알려야 남들 화면에 나타난다
           pushGuests()
@@ -393,6 +549,37 @@ wss.on('connection', (ws, req) => {
         case 'gate':       roster.setGate(m.who, m.gate); break
         case 'usageCap':   roster.setUsageCap(m.who, m.maxUsagePct); break
         case 'look':       roster.setLook(m.who, m.look); break
+        case 'schedule': {
+          try {
+            if (m.remove) {
+              if (schedules.remove(String(m.remove))) broadcastSchedules()
+            } else if (m.id) {
+              if (schedules.update(String(m.id), m.item ?? {})) broadcastSchedules()
+            } else {
+              schedules.add(m.item ?? {})
+              broadcastSchedules()
+              // 새로 걸린 예약이 있으면 그 캐릭터는 이제 안 잔다. 자고 있었으면 깨워 둔다.
+              wakeScheduled()
+            }
+          } catch (e) {
+            ws.send(JSON.stringify({ type: 'error', text: String(e?.message ?? e) }))
+          }
+          break
+        }
+        case 'decor': {
+          const key = String(m.room ?? '').slice(0, 512)
+          if (!key) break
+          const c = config.get()
+          const decor = { ...(c.decor ?? {}) }
+          const items = cleanDecor(m.items)
+          // 방이 무한정 쌓이지 않게. 이미 있던 방을 고치는 건 언제나 통과시킨다
+          if (!(key in decor) && Object.keys(decor).length >= 200) break
+          if (items.length) decor[key] = items
+          else delete decor[key]
+          config.set({ decor })
+          broadcast({ type: 'decor', room: key, items })
+          break
+        }
         case 'seats': {
           const n = Math.max(1, Math.min(24, Number(m.seats) | 0))
           const c = config.get()
@@ -554,7 +741,14 @@ server.listen(PORT, process.env.HOST || '0.0.0.0', () => {
   } else {
     console.log('  외부 접속 꺼짐 — 헤더의 스위치로 켤 수 있습니다.')
   }
-  console.log(`\n  캐릭터 ${roster.list().length}명 로드됨\n`)
+  const scheduled = schedules.whoHas()
+  console.log(`\n  캐릭터 ${roster.list().length}명 로드됨`)
+  if (scheduled.length) {
+    console.log(`  예약 ${schedules.items.length}건 — ${scheduled.join(', ')} 는 깨워 둡니다`)
+  }
+  console.log('')
+  schedules.start()
+  wakeScheduled()
 })
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

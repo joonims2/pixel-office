@@ -1,6 +1,9 @@
 import { Office } from '/office.js'
 import { THEMES, DEFAULT_THEME, HAIR, SKIN_TONES, drawHair, drawFloorTile, drawSprite, loadSheet,
-         drawPerson, CHAR_SHEET, CHAR_SKINS, CHAR_HAIR_COLORS, CHAR_OUTFITS } from '/themes.js'
+         drawPerson, CHAR_SHEET, CHAR_SKINS, CHAR_HAIR_COLORS, CHAR_OUTFITS,
+         drawDecor, DECOR_SHEET, DECOR_TILE } from '/themes.js'
+import { DECOR_GROUPS } from '/decor-catalog.js'
+import { THROWABLES, DEFAULT_THROW, THROW_BY_ID, drawThrowableAt } from '/throwables.js'
 
 // 네트워크 접속용 토큰. URL 에 ?t= 로 들어오면 저장해두고 이후 요청에 붙인다.
 const TOKEN = (() => {
@@ -27,6 +30,8 @@ const state = {
   perms: new Map(),   // who -> permissionRequest
   access: null,       // {lanEnabled, token, addresses, port}
   usage: null,        // {fiveHour, sevenDay, ...} 0~1
+  limit: null,        // {stopPct, warnPct, over, waiting} — 계정 전체
+  schedules: [],      // 예약. 캐릭터가 스스로 걸기도 한다
   modal: { tab: 'existing', sessions: [], pickedSession: null, pickedDir: null, forCwd: null },
   targets: null,      // null = 선택된 한 명에게만, 배열 = 그 이름들에게 한 번에
 }
@@ -49,6 +54,8 @@ const office = new Office($('#office'), {
   // 빈 좌석을 누르면 그 방의 폴더로 새 캐릭터를 만든다
   onEmptySeat: cwd => openAddFor(cwd),
   onSeats: (cwd, n) => send({ type: 'seats', ...(cwd ? { cwd } : {}), seats: n }),
+  // 가구를 놓거나 옮기거나 치울 때마다 그 방만 보낸다. 다른 기기도 같이 바뀐다
+  onDecor: (room, items) => send({ type: 'decor', room, items }),
 })
 
 // ── 이동 모드 / 대화 모드 ────────────────────────────────
@@ -77,6 +84,10 @@ const HINTS = [
   { k: 'pick', key: '1 … 9, 0', what: '그 번호 캐릭터에게 말 걸기', desc: '다가가지 않아도 됩니다', hint: '숫자로 캐릭터' },
   { k: 'log',  key: 'Tab', what: '대화 기록창 접기 / 펼치기', hint: '탭으로 기록창' },
   { k: 'chat', key: 'Enter', what: '대화 ↔ 이동 전환', desc: '빈 채로 엔터를 누르면 다시 움직입니다', hint: '엔터로 대화' },
+  { k: 'throw', key: 'Z', what: '보고 있는 쪽으로 던지기',
+    desc: '던질 것은 🎨 모양 → 던지는 것 에서 고릅니다', hint: 'Z로 던지기' },
+  { k: 'decor', key: 'Esc', what: '꾸미는 중 손에 든 가구 내려놓기',
+    desc: '머리글의 🪑 꾸미기 를 누르면 가구를 놓을 수 있습니다' },
   { k: 'help', key: '?', what: '이 목록 열기' },
 ]
 const LEARN_AT = 3          // 세 번 써 보면 익힌 것으로 본다
@@ -185,7 +196,16 @@ function connect() {
     else if (m.type === 'guests') { office.setGuests(m.guests, null); renderGuestCount() }
     else if (m.type === 'renamed') { applyRename(m.from, m.to) }
     else if (m.type === 'seats') { office.setSeats({ def: m.def, byCwd: m.byCwd }) }
+    else if (m.type === 'decor') {
+      if (m.all) office.setDecor(m.all)
+      else office.setDecorRoom(m.room, m.items)
+    }
     else if (m.type === 'usage') { state.usage = m.usage; renderUsage(); renderAlerts(); renderHead() }
+    else if (m.type === 'schedules') {
+      state.schedules = m.items ?? []
+      state.limit = m.limit ?? null
+      renderUsage(); renderLimit(); renderSchedules(); renderHead()
+    }
     else if (m.type === 'access') { state.access = m; renderAccess() }
     else if (m.type === 'event') onEvent(m)
     else if (m.type === 'error') pushLog(state.active, { type: 'err', text: m.message })
@@ -204,13 +224,15 @@ function sendPresence(force = false) {
   const b = office.meBubble
   const say = b && b.until > now ? b.text : ''
   const seq = m.jumpSeq ?? 0
+  const tseq = m.throwSeq ?? 0
   const x = Math.round(m.x), y = Math.round(m.y)
-  const k = `${x}|${y}|${m.dir}|${seq}`
+  const k = `${x}|${y}|${m.dir}|${seq}|${tseq}`
   if (!force && k === lastPresence.k && say === lastPresence.say) return
   if (!force && now - lastPresence.t < 60) return               // 초당 최대 16회
   lastPresence = { k, say, t: now }
   send({ type: 'presence', name: myName(), look: myLook(),
-         x, y, dir: m.dir, say, jumpSeq: seq })
+         x, y, dir: m.dir, say, jumpSeq: seq,
+         throwSeq: tseq, throwKind: office.myThrow, throwDir: m.dir })
 }
 setInterval(() => sendPresence(), 100)
 setInterval(() => sendPresence(true), 8000)   // 가만히 있어도 살아있다고 알린다
@@ -715,7 +737,7 @@ function renderHead() {
     return
   }
 
-  // 사람 말로 쓴다. 예전엔 `auto sns idle code/스레드 자율주행 1c87efdc ctx 440%` 였는데
+  // 사람 말로 쓴다. 예전엔 `<이름> idle <폴더> <세션해시> ctx 440%` 처럼 늘어놨는데
   // 세션 해시는 읽을 일이 없고, ctx 440% 는 100%를 넘는 퍼센트라 뜻을 알 수 없었다
   head.append(el('strong', null, c.name))
   const st = el('span', 'st', STATE_WORD[c.state] ?? c.state)
@@ -731,6 +753,21 @@ function renderHead() {
   // 세션 해시는 여기 넣어 둔다 — 평소엔 볼 일이 없고 물어볼 때만 필요하다
   dir.title = c.cwd + (c.sessionId ? `\n세션 ${c.sessionId}` : '')
   head.append(dir)
+
+  // 예약 — 표식에는 자리가 없어 짧게밖에 못 쓴다. 정확한 시각과 남은 시간은 여기에 적는다
+  const mine = (state.schedules ?? []).filter(it => it.who === c.name && it.enabled && it.nextRunAt != null)
+  if (mine.length) {
+    const next = Math.min(...mine.map(it => it.nextRunAt))
+    const held = Boolean(state.limit?.over)
+    const when = new Date(next).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+    const chip = el('span', 'st', held
+      ? `⏸ 예약 ${mine.length}건 — 한도가 풀리면 재개`
+      : `⏰ 다음 예약 ${when} (${untilText(next) || '곧'})`)
+    chip.style.color = held ? 'var(--warn)' : 'var(--dim)'
+    chip.title = mine.map(it => `${it.when} · ${it.note || it.prompt.slice(0, 40)}`).join('\n')
+      + '\n\n예약이 걸린 캐릭터는 재우지 않습니다.'
+    head.append(chip)
+  }
 
   // 맥락 — 마지막 요청이 실제로 들고 간 양이라 창 크기와 바로 비교된다.
   // 예전엔 한 턴의 여러 요청을 합친 값을 창으로 나눠서 440% 같은 게 나왔다
@@ -1075,6 +1112,7 @@ function applyTheme(id) {
   office.setTheme(id)
   try { localStorage.setItem('po.theme', id) } catch {}
   renderThemeGrid()
+  if (decorOn) renderPalette()
   if (!$('#tpane-char').hidden) renderLookChips()
 }
 
@@ -1247,6 +1285,97 @@ const saveLook = () => {
   else send({ type: 'look', who: lookTarget, look: { ...lookDraft } })
 }
 
+// ── 꾸미기 팔레트 ───────────────────────────────────────
+// 가구를 눌러 손에 들고, 사무실을 눌러 놓는다. 이미 놓은 건 끌어서 옮긴다.
+// 한 번 든 가구는 계속 들려 있다 — 의자 여섯 개를 연달아 놓을 수 있게.
+
+const palette = $('#palette')
+let palGroup = 0
+let decorOn = false
+
+const PAL_HINTS = {
+  idle:  '가구를 눌러 손에 들고, 사무실을 눌러 놓으세요. 이미 놓은 가구는 끌어서 옮깁니다.',
+  held:  name => `${name} — 사무실을 눌러 놓으세요. 여러 번 놓을 수 있고, Esc 나 오른쪽 버튼으로 내려놓습니다.`,
+  erase: '지우려는 가구를 누르세요. 다시 🧹 를 누르면 지우개가 꺼집니다.',
+}
+
+function palHint() {
+  const el = $('#palHint')
+  if (office.decorErase) el.textContent = PAL_HINTS.erase
+  else if (office.decorHeld) {
+    const it = DECOR_GROUPS.flatMap(g => g.items).find(i => i.id === office.decorHeld)
+    el.textContent = PAL_HINTS.held(it?.name ?? '가구')
+  } else el.textContent = PAL_HINTS.idle
+  $('#palErase').classList.toggle('on', office.decorErase)
+  for (const b of $('#palItems').children) b.classList.toggle('on', b.dataset.id === office.decorHeld)
+}
+
+/** 팔레트 칸 하나 — 그 테마 바닥 위에 올린 모습으로 그린다 */
+function paintPalItem(cv, it) {
+  const t = THEMES[currentTheme()] ?? THEMES[DEFAULT_THEME]
+  const T = DECOR_TILE
+  const g = cv.getContext('2d')
+  g.imageSmoothingEnabled = false
+  g.clearRect(0, 0, cv.width, cv.height)
+  for (let y = 0; y < it.h; y++) for (let x = 0; x < it.w; x++) drawFloorTile(g, t, x, y, T)
+  it.tiles.forEach((spec, i) =>
+    drawDecor(g, spec, t, (i % it.w) * T, Math.floor(i / it.w) * T, T, T))
+}
+
+function renderPalette() {
+  const tabs = $('#palTabs')
+  tabs.innerHTML = ''
+  DECOR_GROUPS.forEach((grp, i) => {
+    const b = document.createElement('button')
+    b.className = 'pal-tab' + (i === palGroup ? ' on' : '')
+    b.textContent = grp.name
+    b.onclick = () => { palGroup = i; renderPalette() }
+    tabs.append(b)
+  })
+
+  const wrap = $('#palItems')
+  wrap.innerHTML = ''
+  for (const it of DECOR_GROUPS[palGroup].items) {
+    const b = document.createElement('button')
+    b.className = 'pal-item'
+    b.dataset.id = it.id
+    b.title = `${it.name} · ${it.w}×${it.h}칸`
+    const cv = document.createElement('canvas')
+    cv.width = it.w * DECOR_TILE; cv.height = it.h * DECOR_TILE
+    cv.style.width = it.w * 24 + 'px'
+    cv.style.height = it.h * 24 + 'px'
+    paintPalItem(cv, it)
+    b.append(cv, Object.assign(document.createElement('span'), { textContent: it.name }))
+    // pointerdown 이라 팔레트에서 사무실로 그대로 끌어다 놓을 수 있다
+    b.onpointerdown = e => {
+      e.preventDefault()
+      if (office.decorHeld === it.id) office.dropDecor()
+      else office.holdDecor(it.id)
+      palHint()
+    }
+    wrap.append(b)
+  }
+  palHint()
+}
+
+function setDecorMode(on) {
+  decorOn = !!on
+  palette.hidden = !decorOn
+  office.setDecorMode(decorOn)
+  $('#decorBtn').classList.toggle('on', decorOn)
+  if (decorOn) { loadSheet(DECOR_SHEET, () => renderPalette()); renderPalette() }
+}
+
+$('#decorBtn').onclick = () => setDecorMode(!decorOn)
+$('#palDone').onclick = () => setDecorMode(false)
+$('#palErase').onclick = () => { office.setDecorErase(!office.decorErase); palHint() }
+$('#palClear').onclick = () => {
+  const n = office.decorKeys().reduce((a, k) => a + (office.decor[k]?.length ?? 0), 0)
+  if (!n) return
+  if (!confirm(`놓아둔 가구 ${n}개를 모두 치울까요?`)) return
+  for (const k of office.decorKeys()) office.clearDecorIn(k)
+}
+
 $('#themeBtn').onclick = () => { themeModal.hidden = false; renderThemeGrid(); openLookTab() }
 $('#closeTheme').onclick = $('#doneTheme').onclick = () => { themeModal.hidden = true }
 themeModal.onclick = e => { if (e.target === themeModal) themeModal.hidden = true }
@@ -1255,8 +1384,40 @@ document.querySelectorAll('.tab[data-ttab]').forEach(tb => tb.onclick = () => {
   document.querySelectorAll('.tab[data-ttab]').forEach(x => x.classList.toggle('on', x === tb))
   $('#tpane-office').hidden = tb.dataset.ttab !== 'office'
   $('#tpane-char').hidden = tb.dataset.ttab !== 'char'
+  $('#tpane-throw').hidden = tb.dataset.ttab !== 'throw'
   if (tb.dataset.ttab === 'char') openLookTab()
+  if (tb.dataset.ttab === 'throw') renderThrowChips()
 })
+
+// ── 던질 것 고르기 ──────────────────────────────────────
+// 이 컴퓨터에만 저장한다. 남들에게는 던질 때 종류를 같이 실어 보낸다
+function myThrow() {
+  try { return THROW_BY_ID.has(localStorage.getItem('po.throw')) ? localStorage.getItem('po.throw') : DEFAULT_THROW }
+  catch { return DEFAULT_THROW }
+}
+function setMyThrow(id) {
+  office.setMyThrow(id)
+  try { localStorage.setItem('po.throw', id) } catch {}
+  renderThrowChips()
+}
+function renderThrowChips() {
+  const box = $('#throwChips'); if (!box) return
+  box.innerHTML = ''
+  const cur = office.myThrow
+  for (const it of THROWABLES) {
+    const b = el('button', it.id === cur ? 'on' : null)
+    b.style.cssText = 'display:flex;align-items:center;gap:7px'
+    const cv = document.createElement('canvas')
+    const S = 3
+    cv.width = it.w * S; cv.height = it.h * S
+    cv.style.cssText = `width:${it.w * S}px;height:${it.h * S}px;image-rendering:pixelated`
+    drawThrowableAt(cv.getContext('2d'), it.id, 0, 0, S)
+    b.append(cv, el('span', null, it.name))
+    b.onclick = () => setMyThrow(it.id)
+    box.append(b)
+  }
+}
+office.setMyThrow(myThrow())
 
 // ── 범용 입력 다이얼로그 (prompt/confirm 대체) ─────────────
 function askText({ title, desc, value = '' }) {
@@ -1290,18 +1451,95 @@ async function confirmBox(title, desc) {
 }
 
 // ── 접속 허용 패널 ────────────────────────────────────────
+/** 남은 시간을 사람 말로. 띠와 머리글이 같이 쓴다. */
+function untilText(ms, now = Date.now()) {
+  const left = ms - now
+  if (!Number.isFinite(ms) || left <= 0) return ''
+  const min = Math.round(left / 60000)
+  if (min < 60) return `${min}분 뒤`
+  const h = Math.floor(min / 60), m = min % 60
+  if (h < 24) return m ? `${h}시간 ${m}분 뒤` : `${h}시간 뒤`
+  return `${Math.round(h / 24)}일 뒤`
+}
+
+/** 풀리는 시각. 하루 넘게 남으면 날짜까지 적는다 — 며칠짜리 주간 한도 때문이다 */
+function resetText(ms, now = Date.now()) {
+  if (!Number.isFinite(ms)) return '알 수 없는 시각'
+  const d = new Date(ms)
+  const hhmm = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })
+  if (ms - now < 20 * 3600_000 && d.getDate() === new Date(now).getDate()) return hhmm
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 ${'일월화수목금토'[d.getDay()]} ${hhmm}`
+}
+
+// 한도는 계정 전체가 나눠 쓴다. 그래서 캐릭터별이 아니라 헤더에 하나만 둔다.
 function renderUsage() {
   const u = state.usage
   const box = $('#usageBar')
   if (!box) return
-  if (!u || u.fiveHour == null) { box.textContent = ''; box.title = ''; return }
-  const h5 = (u.fiveHour * 100).toFixed(0), d7 = (u.sevenDay * 100).toFixed(0)
-  box.textContent = `구독 ${h5}% · 주간 ${d7}%`
-  box.style.color = u.fiveHour > 0.8 ? 'var(--bad)' : u.fiveHour > 0.6 ? 'var(--warn)' : 'var(--faint)'
-  const reset = u.fiveHourResetsAt ? new Date(u.fiveHourResetsAt * 1000) : null
-  box.title = reset
-    ? `5시간 한도 ${h5}% · ${reset.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} 초기화\n주간 한도 ${d7}%`
-    : `5시간 ${h5}% · 주간 ${d7}%`
+  if (!u || u.fiveHour == null) { box.innerHTML = ''; box.title = ''; return }
+
+  const over = state.limit?.over ?? null
+  const stop = state.limit?.stopPct ?? 0.95
+  const warn = state.limit?.warnPct ?? 0.8
+  // 초과일 때는 띠가 이미 그 얘기를 하므로 한 줄로 접는다 — 사무실의 세로를 돌려준다
+  box.classList.toggle('flat', Boolean(over))
+  box.innerHTML = ''
+
+  for (const [k, val, resetsAt] of [
+    ['5시간', u.fiveHour, u.fiveHourResetsAt],
+    ['주간', u.sevenDay, u.sevenDayResetsAt],
+  ]) {
+    if (val == null) continue
+    const pct = Math.min(100, Math.round(val * 100))
+    const row = el('div', `ug${val >= stop ? ' bad' : val >= warn ? ' warn' : ''}`)
+    row.append(el('span', 'k', k))
+    const bar = el('span', 'ubar')
+    const fill = el('i')
+    fill.style.width = `${pct}%`
+    bar.append(fill)
+    row.append(bar, el('span', 'v', `${pct}%`))
+    const r = resetsAt ? resetsAt * 1000 : null
+    row.title = r ? `${k} 한도 ${pct}% · ${resetText(r)} 초기화` : `${k} 한도 ${pct}%`
+    box.append(row)
+  }
+}
+
+/** 계정 한도 띠 — 초과일 때만. 사무실도 같이 어두워진다. */
+function renderLimit() {
+  const bar = $('#limitBar')
+  const lim = state.limit
+  const over = lim?.over ?? null
+  if (bar) {
+    bar.hidden = !over
+    if (over) {
+      const name = over.window === 'sevenDay' ? '주간 한도' : '5시간 한도'
+      const when = over.until ? `${resetText(over.until)} 에 풀립니다` : '언제 풀리는지 아직 모릅니다'
+      const left = over.until ? untilText(over.until) : ''
+      bar.innerHTML = ''
+      bar.append(el('b', null, `⏸ 계정 ${name} 초과`))
+      bar.append(el('span', 'sep', '—'))
+      bar.append(el('span', null, left ? `${when} (${left})` : when))
+      if (lim.waiting) {
+        bar.append(el('span', 'sep', '·'))
+        bar.append(el('span', null, `예약 ${lim.waiting}건 대기 중`))
+      }
+      bar.append(el('span', 'sep', '·'))
+      bar.append(el('span', null, '풀리면 자동 재개'))
+    }
+  }
+  office.setBlackout(Boolean(over))
+}
+
+/** 캐릭터별 예약 상태를 사무실에 넘긴다 */
+function renderSchedules() {
+  const held = Boolean(state.limit?.over)
+  const map = new Map()
+  for (const it of state.schedules ?? []) {
+    if (!it.enabled || it.nextRunAt == null) continue
+    const cur = map.get(it.who)
+    if (!cur || it.nextRunAt < cur.next) map.set(it.who, { next: it.nextRunAt, held })
+  }
+  office.setSchedules(map)
 }
 
 function renderAccess() {
@@ -1729,6 +1967,12 @@ $('#doneHelp').onclick = closeHelp
 // 다른 창들과 같게 — Esc 로 닫힌다
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('#helpModal').hidden) { e.preventDefault(); closeHelp() }
+  // 꾸미기 — 한 번 누르면 손에 든 걸 내려놓고, 손이 비어 있으면 꾸미기를 끝낸다
+  if (e.key === 'Escape' && decorOn && $('#helpModal').hidden) {
+    e.preventDefault()
+    if (office.decorHeld || office.decorErase) { office.dropDecor(); office.setDecorErase(false); palHint() }
+    else setDecorMode(false)
+  }
 })
 $('#resetHints').onclick = () => {
   learned = {}
@@ -1755,9 +1999,16 @@ window.__office = office   // 진단·디버깅용 핸들
 // 헤더 알림처럼 서버 상태가 있어야 나오는 것들을 테스트에서 흔들어 보려면
 // 명부를 갈아 끼울 손잡이가 하나 필요하다
 window.__app = { state, renderRoster, renderHead, renderAlerts, renderUnread, pickByName, pushLog,
-  get foldPref() { return foldPref }, setFold }
+  get foldPref() { return foldPref }, setFold, setDecorMode,
+  // 자가진단용 — 서버 없이 상태를 밀어 넣고 화면이 맞게 바뀌는지 본다
+  setState(patch) {
+    Object.assign(state, patch)
+    renderUsage(); renderLimit(); renderSchedules(); renderHead(); renderAlerts()
+  } }
 renderMode()
 // 근처 캐릭터에서 멀어질 때도 안내를 갱신한다
 setInterval(renderMode, 400)
+// 'N분 뒤' 는 가만히 둬도 흘러간다. 서버가 안 보내도 우리가 세어 준다
+setInterval(() => { if (state.schedules?.length || state.limit?.over) { renderLimit(); renderHead() } }, 30_000)
 
 connect()

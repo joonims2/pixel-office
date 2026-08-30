@@ -17,21 +17,40 @@
   <h1>픽셀 오피스</h1>
   <div class="alerts" id="alerts"></div>
   <div class="status">
-    <span class="usage" id="usageBar"></span>
+    <div class="usage" id="usageBar"></div>
     <span class="conn" id="conn">연결 중…</span>
     <span class="conncount" id="guests" hidden></span>
   </div>
   <div class="acts">
     <button class="btn quiet" id="themeBtn" title="오피스 모양 바꾸기">🎨<span class="lbl"> 모양</span></button>
+    <button class="btn quiet" id="decorBtn" title="가구를 놓아 사무실을 꾸밉니다">🪑<span class="lbl"> 꾸미기</span></button>
     <button class="btn quiet" id="accessBtn" title="다른 기기 접속 허용">🔒 나만</button>
     <button class="btn quiet" id="toggleChat" title="대화 기록창 접기/펼치기"><span class="lbl">기록 </span>▸</button>
     <button class="btn primary" id="addBtn">+ 캐릭터<span class="lbl"> 추가</span></button>
   </div>
 </header>
 
+<!-- 계정 한도 띠. 한도는 계정 전체가 나눠 쓰므로 캐릭터별 알림이 아니라
+     헤더 아래 가로 전체를 가로지른다. 초과일 때만 나타난다. -->
+<div class="limitbar" id="limitBar" hidden></div>
+
 <main class="layout">
   <div class="office" id="officeBox">
     <canvas id="office"></canvas>
+
+    <!-- 꾸미기 팔레트. 사무실 위에 겹쳐 뜨고, 켜져 있는 동안에는
+         캐릭터를 누르거나 걸어가는 대신 가구를 놓는다 -->
+    <div class="palette" id="palette" hidden>
+      <div class="pal-head">
+        <div class="pal-tabs" id="palTabs"></div>
+        <span class="pal-sp"></span>
+        <button class="btn quiet" id="palErase" title="누른 가구를 치웁니다">🧹<span class="lbl"> 지우개</span></button>
+        <button class="btn quiet" id="palClear" title="화면에 보이는 가구를 모두 치웁니다">전부 치우기</button>
+        <button class="btn primary" id="palDone">다 꾸몄어요</button>
+      </div>
+      <div class="pal-items" id="palItems"></div>
+      <p class="pal-hint" id="palHint"></p>
+    </div>
   </div>
 
   <div class="grip" id="grip" title="끌어서 기록창 넓이를 바꿉니다 (두 번 누르면 기본값)"></div>
@@ -57,6 +76,7 @@
       <div class="tabs">
         <button class="tab on" data-ttab="office">오피스 모양</button>
         <button class="tab" data-ttab="char">캐릭터 외모</button>
+        <button class="tab" data-ttab="throw">던지는 것</button>
       </div>
       <button class="x" id="closeTheme">✕</button>
     </div>
@@ -74,6 +94,12 @@
       <div class="field"><label>미리보기</label>
         <canvas id="lookPreview" width="48" height="52"
           style="width:144px;height:156px;image-rendering:pixelated;background:var(--panel2);border:1px solid var(--line);border-radius:6px"></canvas></div>
+    </div>
+    <div class="pane pad" id="tpane-throw" hidden>
+      <p class="muted" style="font-size:12.5px;margin:0 0 14px">
+        이동 중에 <b>Z</b> 를 누르면 보고 있는 쪽으로 던집니다. 같이 접속한 사람 화면에서도 날아갑니다.
+      </p>
+      <div class="field"><label>던질 것</label><div class="chips" id="throwChips"></div></div>
     </div>
     <div class="sheet-foot"><button class="btn primary" id="doneTheme">닫기</button></div>
   </div>

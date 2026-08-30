@@ -12,6 +12,10 @@ export class Roster extends EventEmitter {
     /** @type {Map<string, Character>} */
     this.chars = new Map()
     this.usage = { fiveHour: null, sevenDay: null, fiveHourResetsAt: null, sevenDayResetsAt: null }
+    // 재우면 안 되는 캐릭터를 알려주는 갈고리. 서버가 예약을 물려 준다.
+    // 예약은 그 프로세스 메모리 안에만 살기 때문에, 재우는 순간 없어진다.
+    /** @type {(name: string) => boolean} */
+    this.keepAwake = () => false
     for (const def of store.load().characters) this.#attach(def)
     this.timer = setInterval(() => this.#reap(), 60 * 1000)
     this.timer.unref?.()
@@ -48,6 +52,7 @@ export class Roster extends EventEmitter {
     if (!c) return false
     await c.sleep()
     this.chars.delete(name)
+    this.emit('removed', name)
     this.#persist()
     this.emit('roster', this.list())
     return true
@@ -152,6 +157,7 @@ export class Roster extends EventEmitter {
     this.chars.clear()
     for (const [k, v] of entries) this.chars.set(k === name ? next : k, v)
     this.#persist()
+    this.emit('renamed', { from: name, to: next })
     this.emit('roster', this.list())
     if (wasAwake) c.wake()
     return true
@@ -207,6 +213,7 @@ export class Roster extends EventEmitter {
   #reap() {
     const now = Date.now()
     for (const c of this.chars.values()) {
+      if (this.keepAwake(c.name)) continue        // 예약이 걸린 캐릭터는 안 재운다
       if (c.isAwake && c.state === 'idle' && now - c.lastActiveAt > IDLE_SLEEP_MS) {
         c.sleep().catch(() => {})
       }

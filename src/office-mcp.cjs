@@ -32,7 +32,61 @@ const TOOLS = [
       required: ['text'],
     },
   },
+  {
+    name: 'schedule_self',
+    description:
+      '정해진 시각에 나에게 다시 지시가 들어오도록 오피스에 예약을 걸어 둔다. ' +
+      'CronCreate·ScheduleWakeup 과 달리 이 예약은 파일로 남아서, 내가 종료되거나 ' +
+      '오피스 서버가 다시 켜져도 살아남는다. 예약이 걸린 캐릭터는 잠들지 않는다. ' +
+      '반복 작업이나 "N분 뒤에 다시" 가 필요하면 이걸 쓴다. ' +
+      'cron 과 after_minutes 중 하나만 준다.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: {
+          type: 'string',
+          description:
+            '그때 나에게 들어올 지시. 같은 세션에 이어 붙으므로 지금까지의 맥락은 남아 있지만, ' +
+            '시간이 지나 잊었을 수 있으니 무엇을 확인하고 무엇을 할지 한 문장으로 적는다.',
+        },
+        cron: {
+          type: 'string',
+          description: '반복. 다섯 칸 cron 을 지역 시간으로. 예: "*/20 * * * *", "0 9 * * 1-5"',
+        },
+        after_minutes: {
+          type: 'number',
+          description: '한 번만. 지금부터 몇 분 뒤 (1~10080)',
+        },
+        note: { type: 'string', description: '이 예약이 뭔지 한 줄 (화면에 보인다)' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'list_my_schedules',
+    description: '나에게 걸린 예약을 확인한다. 같은 예약을 두 번 걸지 않으려면 먼저 이걸 본다.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'cancel_schedule',
+    description: 'list_my_schedules 로 확인한 예약 하나를 지운다.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: '예약 id' } },
+      required: ['id'],
+    },
+  },
 ]
+
+/** 오케스트레이터에 물어보고 답을 받아 온다 (report 는 보내기만 한다) */
+async function ask(kind, payload) {
+  const res = await fetch(URL_, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ who: CHAR, kind, ...payload }),
+  })
+  return res.json()
+}
 
 async function report(kind, text) {
   try {
@@ -71,6 +125,11 @@ process.stdin.on('data', async chunk => {
       if (name === 'set_status' || name === 'note') {
         await report(name, text)
         ok(m.id, { content: [{ type: 'text', text: name === 'set_status' ? '상태 반영됨' : '알림 표시됨' }] })
+      } else if (name === 'schedule_self' || name === 'list_my_schedules' || name === 'cancel_schedule') {
+        let r
+        try { r = await ask(name, args ?? {}) }
+        catch (e) { r = { ok: false, text: `오피스에 닿지 못했습니다: ${e?.message ?? e}` } }
+        ok(m.id, { content: [{ type: 'text', text: String(r?.text ?? '') }], ...(r?.ok === false ? { isError: true } : {}) })
       } else {
         ok(m.id, { content: [{ type: 'text', text: `알 수 없는 도구: ${name}` }], isError: true })
       }

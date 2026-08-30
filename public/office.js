@@ -7,6 +7,15 @@ const SEAT_W = 44         // 좌석 한 칸의 폭
 const SEAT_H = 46         // 좌석 한 칸의 높이
 const SEATS_PER_ROW = 3
 const DEFAULT_SEATS = 6
+// 던지기 — 초 단위. 프레임 수로 세면 화면 주사율에 따라 사거리가 달라진다
+const TH_VX = 95          // 앞으로 나가는 속도 (px/s)
+const TH_VZ = 105         // 처음 뜨는 속도 (px/s)
+const TH_G  = 430         // 중력 (px/s²)
+const TH_BOUNCE = 0.4     // 한 번 튄다
+const TH_SPLAT = 0.36     // 터지고 사라지기까지 (s)
+const TH_COOL = 0.18      // 연타 방지 (s)
+const TH_MAX = 12         // 화면에 동시에 떠 있을 수 있는 개수
+const MAX_DECOR = 200      // 방 하나에 놓을 수 있는 가구 수
 const MIN_ROOMS = 4        // 캐릭터가 없어도 사무실은 사무실처럼 보이게
 
 // 손가락 조작인지. 키보드가 없으니 탭으로 걷고, 판정도 넓혀야 한다
@@ -51,20 +60,43 @@ const SMOOTH = 14         // 손님 위치 따라가는 빠르기 (클수록 즉
 // 내 캐릭터 기본 외모 — 외모 창에서 바꿀 수 있다
 const MY_LOOK_DEFAULT = { hair: 'cap', skin: 0, hairColor: 3, hue: '#4f4f4f' }
 
-import { THEMES, DEFAULT_THEME, SKIN_TONES, drawHair, drawFloorTile, drawSprite, loadSheet, drawPerson, CHAR_SHEET } from '/themes.js'
+import { THEMES, DEFAULT_THEME, SKIN_TONES, drawHair, drawFloorTile, drawSprite, loadSheet, drawPerson, CHAR_SHEET,
+         drawDecor, DECOR_SHEET } from '/themes.js'
+import { DECOR_BY_ID, drawDecorItem } from '/decor-catalog.js'
+import { THROW_BY_ID, DEFAULT_THROW, drawThrowable } from '/throwables.js'
 
 export class Office {
-  constructor(canvas, { onPick, onApproach, onEmptySeat, onSeats } = {}) {
+  constructor(canvas, { onPick, onApproach, onEmptySeat, onSeats, onDecor } = {}) {
     this.cv = canvas
     this.ctx = canvas.getContext('2d')
     this.onPick = onPick
     this.onApproach = onApproach
     this.onEmptySeat = onEmptySeat
     this.onSeats = onSeats
+    this.onDecor = onDecor
+    // 꾸미기 — 방 열쇠(cwd | 'boss' | 'vacant:N' | '*' = 방 바깥) 별로 놓아둔 가구.
+    // 좌표는 그 방 왼쪽 위에서 잰 논리 px 라, 좌석 수가 바뀌어 방이 커져도 같이 따라간다.
+    this.decor = {}
+    this.decorMode = false
+    this.decorHeld = null     // 지금 손에 든 가구 id
+    this.decorErase = false
+    this.decorGhost = null    // {x, y} 놓일 자리 (월드, 스냅됨)
+    this.decorLift = null     // 들어 올린 기존 가구 — Esc 로 되돌릴 때 쓴다
+    // 던지기 — 날아가는 중인 것들. 남이 던진 것도 여기 들어온다
+    this.throws = []
+    this.myThrow = DEFAULT_THROW
+    this.throwCool = 0
+    this.hits = new Map()     // 맞은 캐릭터 이름 → 흔들림이 끝나는 frame
+    // 예약·정전. 계정 한도는 전부가 나눠 쓰므로 사무실 전체가 같이 어두워진다
+    this.blackout = false
+    this.sched = new Map()    // 캐릭터 이름 → {next, held}
+    this.liveQueue = []       // 정전 위에 그릴 것 — 전자시계
+    this.schedQueue = []      // 정전 위에 그릴 것 — 예약 표식
     this.near = null           // 지금 곁에 서 있는 캐릭터
     this.themeId = DEFAULT_THEME
     loadSheet(THEMES[DEFAULT_THEME].sheet)
     loadSheet(CHAR_SHEET)
+    loadSheet(DECOR_SHEET)
     this.roster = []
     this.active = null
     this.bubbles = new Map()      // name -> {text, until}
@@ -84,12 +116,18 @@ export class Office {
     this.scale = 3
     // 플레이어(나) — 명령을 내리면 그 캐릭터 자리로 걸어간다
     this.me = { x: 24, y: 24, tx: 24, ty: 24, dir: 1, moving: false, onArrive: null,
-                jump: 0, jumpT: null, jumpSeq: 0, keys: new Set() }
+                jump: 0, jumpT: null, jumpSeq: 0, throwSeq: 0, keys: new Set() }
     this.#bindKeys()
 
     canvas.addEventListener('mousemove', e => this.#onMove(e))
+    canvas.addEventListener('pointerdown', e => this.#decorDown(e))
+    canvas.addEventListener('contextmenu', e => { if (this.decorMode) { e.preventDefault(); this.dropDecor() } })
+    // 팔레트에서 끌고 나오는 동안에도 따라다녀야 하므로 창 전체에서 듣는다
+    window.addEventListener('pointermove', e => this.#decorMove(e))
+    window.addEventListener('pointerup', e => this.#decorUp(e))
     canvas.addEventListener('mouseleave', () => { this.hover = null; this.hoverRoom = null; this.cv.style.cursor = 'default' })
     canvas.addEventListener('click', e => {
+      if (this.decorMode) return          // 배치는 pointer 쪽에서 처리한다
       const p = this.#pt(e)
       const btn = this.buttons.find(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
       if (btn) {
@@ -197,6 +235,11 @@ export class Office {
           this.me.jumpT = 0
           this.me.jumpSeq = (this.me.jumpSeq ?? 0) + 1    // 남들에게 '방금 뛰었다'고 알리는 번호
         }
+        return
+      }
+      if (e.code === 'KeyZ') {
+        e.preventDefault()
+        if (!e.repeat) this.throwNow()
         return
       }
       const k = MAP[e.code]
@@ -474,17 +517,35 @@ export class Office {
     this.seats = []
     this.buttons = []
     this.bubbleQueue = []
+    this.liveQueue = []
+    this.schedQueue = []
     // 바닥은 캔버스 전체에 깔았고, 여기서부터는 월드 좌표계로 옮긴다.
     // 좌표가 창 크기에 안 흔들려야 기기끼리 같은 자리를 가리킨다.
     g.translate(this.layout.cam.x, this.layout.cam.y)
+    // 양탄자는 방보다 먼저 깔아야 책상 밑으로 들어간다. 물건은 방 뒤에 얹는다
+    this.#decor(g, 'floor')
     for (const b of this.layout.boxes) {
       if (b.kind === 'boss') this.#bossRoom(g, b)
       else this.#staffRoom(g, b, b.room)
     }
+    this.#decor(g, 'object')
 
     this.#stepMe(dt)
+    this.#stepThrows(dt)
     for (const gu of this.guests) this.#guest(g, gu, dt)
     this.#drawMe(g)
+    this.#drawThrows(g)      // 캐릭터 위로 날아간다
+
+    // 정전 — 계정 한도로 사무실이 멈췄다. 여기까지를 통째로 어둡게 덮고,
+    // 그 위에 시계와 예약 표식만 켜 둔다. 지금 알아야 할 게 그 둘뿐이라서다.
+    if (this.blackout) {
+      // 화면 전체 — 월드가 아니라 캔버스만큼 덮어야 여백까지 같이 어두워진다
+      const { cam, w, h } = this.layout
+      g.fillStyle = 'rgba(4,8,10,0.72)'
+      g.fillRect(-cam.x, -cam.y, w, h)
+    }
+    for (const d of this.liveQueue) this.#decorItem(g, d.it, d.x, d.y)
+    for (const q of this.schedQueue) this.#schedBadge(g, q)
     for (const b of this.bubbleQueue) this.#bubble(g, b.x, b.y, b.text, b.hue)
     g.restore()
   }
@@ -530,10 +591,19 @@ export class Office {
     // 점프는 번호만 받아 각자 화면에서 재생한다.
     // 높이를 초당 몇 번 받아 그리면 뚝뚝 끊기고, 시계가 달라도 어긋난다.
     const seq = gu.jumpSeq ?? 0
-    const j = this.guestState.get(gu.id) ?? { seq, t: null, x: gu.x, y: gu.y }
+    const j = this.guestState.get(gu.id) ?? { seq, t: null, x: gu.x, y: gu.y, tseq: gu.throwSeq ?? 0 }
     if (seq > j.seq) j.t = 0            // 오른 경우만 새 점프
     j.seq = seq
     if (j.t != null) { j.t += dt; if (j.t >= JUMP_T) j.t = null }
+
+    // 던지기도 번호만 받아 각자 재생한다. 물체가 나는 동안 자리 정보를 계속 받아
+    // 맞추려 들면 화면마다 다른 데로 날아간다
+    const tseq = gu.throwSeq ?? 0
+    if (tseq > (j.tseq ?? 0)) {
+      const d = gu.throwDir === -1 ? -1 : 1
+      this.#spawnThrow(gu.x + 8 + d * 6, gu.y + 12, d, gu.throwKind)
+    }
+    j.tseq = tseq
 
     // 위치는 초당 10번쯤 오므로 그대로 찍으면 뚝뚝 끊긴다. 받은 자리로 부드럽게 따라간다.
     const far = Math.hypot(gu.x - j.x, gu.y - j.y)
@@ -547,7 +617,7 @@ export class Office {
     const lift = j.t != null ? jumpHeight(j.t) : 0
     const pos = { x: j.x, y: j.y }
 
-    const x = Math.round(pos.x), y = Math.round(pos.y - lift)
+    const x = Math.round(pos.x) + this.#hitShake(gu.name || '손님'), y = Math.round(pos.y - lift)
     const t = this.theme
     g.save()
     g.globalAlpha = 0.9
@@ -782,10 +852,13 @@ export class Office {
       const hue = c.look?.hue ?? room.hue
       const y = sy + 18
       // 앉은 모습이 되도록 몸 → 책상 → 모니터 순으로 겹친다
-      this.#character(g, sx + 11, y - 18, c, hue, 'body')
+      const sch = this.sched.get(c.name)
+      if (sch) this.schedQueue.push({ x: sx + 11, y: y - 18, ...sch })
+      const shake = this.#hitShake(c.name)
+      this.#character(g, sx + 11 + shake, y - 18, c, hue, 'body')
       this.#desk(g, sx, y)
       this.#monitor(g, sx, y - 10, c.state)
-      this.#character(g, sx + 11, y - 18, c, hue, 'over')
+      this.#character(g, sx + 11 + shake, y - 18, c, hue, 'over')
       this.seats.push({ name: c.name, x: sx - 4, y: y - 20, w: 38, h: 44 })
     }
 
@@ -868,31 +941,36 @@ export class Office {
    * 화면(10x8)은 책상에서 가장 큰 면이라 색만 바꿔도 멀리서 읽힌다.
    */
   #monitor(g, x, y, st) {
+    // 정전 — 계정 한도로 다 멈췄다. 상태색을 그리면 아직 도는 것처럼 보인다
+    if (this.blackout) st = 'asleep'
     const t = this.theme
     g.fillStyle = t.monitor; g.fillRect(x, y, 12, 11)
 
     let ink = t.screen                       // 꺼짐 (자는 중 · 빈자리)
     if (st === 'working' || st === 'starting') {
-      // 켜져서 깜빡인다 — 일하는 중
-      ink = Math.floor(this.frame / 20) % 2 ? t.screenOn : mix(t.screenOn, t.screen, 0.25)
+      // 켜져서 깜빡인다 — 일하는 중.
+      // 조용히 켜진 자리보다 늘 밝아야 한다. 아래쪽을 screenOn 으로 잡고 위로 올린다
+      ink = Math.floor(this.frame / 20) % 2 ? shade(t.screenOn, 24) : t.screenOn
     } else if (st === 'blocked') {
       ink = Math.floor(this.frame / 14) % 2 ? '#e0a95c' : mix('#e0a95c', t.screen, 0.5)
     } else if (st === 'error') {
       ink = Math.floor(this.frame / 10) % 2 ? '#e0705c' : mix('#e0705c', t.screen, 0.5)
     } else if (st && st !== 'asleep') {
       // 깨어 있고 할 일 없음 — 켜져 있되 조용하다.
-      // asleep 을 빼먹으면 자는 자리도 켜진 색이 돼서 상태가 뒤집힌다
-      // 자는 자리와 눈에 띄게 갈라져야 한다 — 켜짐/꺼짐이 한눈에 안 갈리면
-      // 모니터로 상태를 말하는 의미가 없다
-      ink = mix(t.screenOn, t.screen, 0.58)
+      // asleep 을 빼먹으면 자는 자리도 켜진 색이 돼서 상태가 뒤집힌다.
+      // 예전엔 0.58 이라 꺼진 화면과 거의 같은 어둠이었다 — 깨어 있는데 꺼져 보였다.
+      // 켜짐/꺼짐이 한눈에 안 갈리면 모니터로 상태를 말하는 의미가 없다
+      ink = mix(t.screenOn, t.screen, 0.22)
     }
     g.fillStyle = ink
     g.fillRect(x + 1, y + 1, 10, 8)
 
-    // 일하는 자리에는 화면 불빛이 책상까지 번진다. 축소해도 이건 남는다
-    if (st === 'working' || st === 'starting' || st === 'error' || st === 'blocked') {
+    // 화면 불빛이 책상까지 번진다. 축소해도 이건 남는다.
+    // 조용히 켜진 자리도 옅게 번져야 '켜져 있다' 가 멀리서 읽힌다
+    if (st && st !== 'asleep') {
+      const busy = st !== 'idle'
       g.save()
-      g.globalAlpha = 0.18
+      g.globalAlpha = busy ? 0.18 : 0.10
       g.fillStyle = ink
       g.fillRect(x - 3, y + 9, 18, 4)
       g.restore()
@@ -1109,6 +1187,331 @@ export class Office {
     g.fillRect(x + 5, y, 3, 9); g.fillRect(x + 1, y + 3, 4, 3); g.fillRect(x + 8, y + 2, 4, 3)
   }
 
+  // ── 던지기 ────────────────────────────────────────────
+
+  setMyThrow(id) { if (THROW_BY_ID.has(id)) this.myThrow = id }
+
+  /** Z. 보고 있는 쪽으로 던진다. 남들 화면에서도 같이 날아간다. */
+  throwNow() {
+    if (this.throwCool > 0) return
+    this.throwCool = TH_COOL
+    this.onUse?.('throw')
+    this.me.throwSeq = (this.me.throwSeq ?? 0) + 1
+    this.#spawnThrow(this.me.x + 8 + this.me.dir * 6, this.me.y + 12, this.me.dir, this.myThrow)
+  }
+
+  #spawnThrow(x, y, dir, kind) {
+    if (this.throws.length >= TH_MAX) this.throws.shift()
+    this.throws.push({
+      x, y, z: 9, vx: dir * TH_VX, vz: TH_VZ,
+      kind: THROW_BY_ID.has(kind) ? kind : DEFAULT_THROW,
+      spin: 0, bounced: false, splat: 0, age: 0,
+    })
+  }
+
+  #stepThrows(dt) {
+    if (this.throwCool > 0) this.throwCool -= dt
+    for (let i = this.throws.length - 1; i >= 0; i--) {
+      const p = this.throws[i]
+      p.age += dt
+      if (p.splat > 0) {                       // 터진 뒤 — 자리에 남아 사라진다
+        p.splat -= dt
+        if (p.splat <= 0) this.throws.splice(i, 1)
+        continue
+      }
+      p.x += p.vx * dt
+      p.z += p.vz * dt
+      p.vz -= TH_G * dt
+      p.spin += dt * 12
+
+      // 던진 직후에는 안 맞는다 — 안 그러면 손에서 놓자마자 자기 옆사람에게 붙는다
+      if (p.age > 0.08 && p.z < 16) {
+        const who = this.#throwHit(p)
+        if (who) { this.#burst(p, who); continue }
+      }
+      if (p.z > 0) continue
+
+      p.z = 0
+      if (!p.bounced) {                        // 한 번만 튄다
+        p.bounced = true
+        p.vz = TH_VZ * TH_BOUNCE
+        p.vx *= 0.55
+      } else {
+        this.#burst(p, null)
+      }
+    }
+  }
+
+  /** 날아가던 게 앉아 있는 캐릭터나 손님에게 닿았나 */
+  #throwHit(p) {
+    for (const s of this.seats) {
+      if (!s.name) continue
+      if (p.x >= s.x && p.x <= s.x + s.w && p.y >= s.y && p.y <= s.y + s.h) return s.name
+    }
+    for (const gu of this.guests) {
+      if (gu.id === this.myId) continue
+      const j = this.guestState.get(gu.id)
+      const gx = j?.x ?? gu.x, gy = j?.y ?? gu.y
+      if (!Number.isFinite(gx)) continue
+      if (Math.abs(p.x - (gx + 8)) < 10 && Math.abs(p.y - (gy + 10)) < 12) return gu.name || '손님'
+    }
+    return null
+  }
+
+  #burst(p, who) {
+    p.splat = TH_SPLAT
+    p.z = 0
+    p.vx = 0; p.vz = 0
+    if (who) this.hits.set(who, this.frame + 20)
+  }
+
+  #drawThrows(g) {
+    for (const p of this.throws) {
+      const it = THROW_BY_ID.get(p.kind)
+      if (!it) continue
+      if (p.splat > 0) {                       // 터짐 — 조각이 사방으로 튄다
+        const k = 1 - p.splat / TH_SPLAT
+        g.save()
+        g.globalAlpha = Math.max(0, 1 - k)
+        g.fillStyle = it.splat
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2
+          g.fillRect(Math.round(p.x + Math.cos(a) * k * 7), Math.round(p.y + Math.sin(a) * k * 4 - 2), 1, 1)
+        }
+        g.restore()
+        continue
+      }
+      // 그림자 — 높이 뜰수록 작고 옅어진다. 이게 있어야 어디쯤 떨어질지 보인다
+      const k = Math.max(0, 1 - p.z / 40)
+      g.save()
+      g.globalAlpha = 0.22 * k
+      g.fillStyle = '#000'
+      g.fillRect(Math.round(p.x - 3 * k), Math.round(p.y - 1), Math.round(6 * k) || 1, 2)
+      g.restore()
+      drawThrowable(g, p.kind, p.x, p.y - p.z - 3)
+    }
+  }
+
+  /**
+   * 예약 표식. 캐릭터 왼쪽 위 — 오른쪽 위는 이미 '!'(막힘)와 안 읽은 개수가 나눠 쓴다.
+   * 기다리는 중과 한도로 멈춘 것을 색으로 가른다. 정전 중에도 이건 켜 둔다.
+   */
+  #schedBadge(g, q) {
+    const t = this.theme
+    const held = q.held
+    const label = held ? '⏸' : schedLabel(q.next)
+    g.font = '6px monospace'
+    const w = Math.ceil(g.measureText(label).width) + 5
+    const x = Math.round(q.x - 6 - w), y = q.y - 7
+    g.fillStyle = held ? '#e0a95c' : t.tagBg
+    g.fillRect(x, y, w, 9)
+    if (!held) { g.strokeStyle = t.tagInk + '55'; g.lineWidth = 1; g.strokeRect(x - 0.5, y - 0.5, w + 1, 10) }
+    g.fillStyle = held ? '#20160a' : t.tagInk + 'dd'
+    g.textAlign = 'left'
+    g.fillText(label, x + 2, y + 7)
+  }
+
+  /** 맞은 캐릭터가 잠깐 흔들린다 */
+  #hitShake(name) {
+    const until = this.hits.get(name)
+    if (until == null) return 0
+    if (this.frame > until) { this.hits.delete(name); return 0 }
+    return Math.floor(this.frame / 2) % 2 ? 1 : -1
+  }
+
+  // ── 꾸미기 ────────────────────────────────────────────
+
+  /** 서버가 보낸 배치로 통째로 갈아 끼운다 */
+  setDecor(map) { this.decor = (map && typeof map === 'object') ? map : {} }
+
+  /** 계정 한도로 사무실이 멈췄다 — 바닥이 어두워지고 모니터가 다 꺼진다 */
+  setBlackout(on) { this.blackout = !!on }
+
+  /** 캐릭터별 예약 상태. 이름 → {next: ms, held: boolean} */
+  setSchedules(map) { this.sched = map instanceof Map ? map : new Map(Object.entries(map ?? {})) }
+
+  /** 방 하나만 갈아 끼운다 — 서버가 바뀐 방만 알려 준다 */
+  setDecorRoom(key, items) {
+    if (!key) return
+    if (Array.isArray(items) && items.length) this.decor[key] = items
+    else delete this.decor[key]
+  }
+
+  setDecorMode(on) {
+    this.decorMode = !!on
+    if (!this.decorMode) { this.dropDecor(); this.decorErase = false }
+    this.decorHover = null
+    this.cv.style.cursor = 'default'
+  }
+
+  setDecorErase(on) {
+    this.decorErase = !!on
+    if (this.decorErase) this.dropDecor()
+  }
+
+  /** 팔레트에서 가구를 집는다 */
+  holdDecor(id) {
+    if (!DECOR_BY_ID.has(id)) return
+    this.dropDecor()
+    this.decorErase = false
+    this.decorHeld = id
+  }
+
+  /** 손에 든 걸 내려놓는다. 사무실에서 들어 올린 것이었다면 원래 자리로 되돌린다. */
+  dropDecor() {
+    if (this.decorLift) {
+      const { key, item } = this.decorLift
+      const list = (this.decor[key] ??= [])
+      list.push(item)
+      this.onDecor?.(key, list)
+      this.decorLift = null
+    }
+    this.decorHeld = null
+    this.decorGhost = null
+  }
+
+  /** 한 방의 가구를 다 치운다 */
+  clearDecorIn(key) {
+    if (!this.decor[key]?.length) return
+    this.decor[key] = []
+    this.onDecor?.(key, [])
+  }
+
+  /** 지금 화면에 방이 있는 열쇠들 — '전부 치우기' 가 쓴다 */
+  decorKeys() {
+    const keys = ['*', 'boss']
+    for (const b of this.layout?.boxes ?? []) if (b.kind === 'staff') keys.push(b.room.key)
+    return keys
+  }
+
+  /** 방 열쇠 → 그 방 왼쪽 위 월드 좌표. 없어진 방이면 null. */
+  #anchor(key) {
+    if (key === '*') return { x: 0, y: 0 }
+    const b = this.layout?.boxes.find(x =>
+      key === 'boss' ? x.kind === 'boss' : x.kind === 'staff' && x.room.key === key)
+    return b ? { x: b.x, y: b.y } : null
+  }
+
+  /** 그 자리를 품은 방의 열쇠. 방 바깥이면 '*'. */
+  #keyAt(x, y) {
+    const b = this.layout?.boxes.find(b => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h)
+    if (!b) return '*'
+    return b.kind === 'boss' ? 'boss' : b.room.key
+  }
+
+  /** 놓여 있는 가구를 월드 좌표로 펼친다. 그리는 순서대로 정렬해서 준다. */
+  #placed() {
+    const out = []
+    for (const [key, items] of Object.entries(this.decor)) {
+      if (!Array.isArray(items)) continue
+      const a = this.#anchor(key)
+      if (!a) continue                       // 사라진 방 — 설정은 남겨 두고 그리지만 않는다
+      items.forEach((rec, i) => {
+        const it = DECOR_BY_ID.get(rec?.id)
+        if (it) out.push({ key, i, rec, it, x: a.x + rec.x, y: a.y + rec.y })
+      })
+    }
+    // 양탄자를 먼저 깔고 그 위에 물건을 얹는다. 같은 층이면 아래쪽이 나중 — 위아래가 겹칠 때 자연스럽다
+    out.sort((p, q) => p.it.layer === q.it.layer ? p.y - q.y : (p.it.layer === 'floor' ? -1 : 1))
+    return out
+  }
+
+  #decorItem(g, it, x, y) { drawDecorItem(g, it, x, y, this.theme) }
+
+  #decor(g, layer) {
+    for (const d of this.#placed()) {
+      if (d.it.layer !== layer) continue
+      if (d.it.live) { this.liveQueue.push(d); continue }   // 시계는 어둠 위에 그린다
+      this.#decorItem(g, d.it, d.x, d.y)
+    }
+    // 미리보기와 지우개 표시는 맨 위에 — 가려지면 어디에 놓이는지 안 보인다
+    if (!this.decorMode || layer !== 'object') return
+
+    if (this.decorErase && this.decorHover) {
+      const d = this.decorHover
+      g.strokeStyle = '#e0705c'; g.lineWidth = 1
+      g.strokeRect(d.x + 0.5, d.y + 0.5, d.it.w * T - 1, d.it.h * T - 1)
+    }
+    const it = this.decorHeld && DECOR_BY_ID.get(this.decorHeld)
+    if (!it || !this.decorGhost) return
+    const { x, y } = this.decorGhost
+    g.save(); g.globalAlpha = 0.7
+    this.#decorItem(g, it, x, y)
+    g.restore()
+    g.strokeStyle = this.theme.hues[0]; g.lineWidth = 1
+    g.setLineDash([2, 2])
+    g.strokeRect(x + 0.5, y + 0.5, it.w * T - 1, it.h * T - 1)
+    g.setLineDash([])
+  }
+
+  /** 그 자리에 있는 가구 중 가장 위엣것 */
+  #decorAt(p) {
+    const all = this.#placed()
+    for (let k = all.length - 1; k >= 0; k--) {
+      const d = all[k]
+      if (p.x >= d.x && p.x < d.x + d.it.w * T && p.y >= d.y && p.y < d.y + d.it.h * T) return d
+    }
+    return null
+  }
+
+  /** 커서 한가운데에 오도록 타일 격자에 맞춘다 */
+  #snap(p, it) {
+    const r = v => Math.round(v / T) * T
+    return { x: r(p.x - it.w * T / 2), y: r(p.y - it.h * T / 2) }
+  }
+
+  #decorDown(e) {
+    if (!this.decorMode || e.button !== 0) return
+    const p = this.#pt(e)
+    if (this.decorErase) { e.preventDefault(); this.#eraseAt(p); return }
+    if (this.decorHeld) return               // 놓는 건 pointerup 에서
+    const found = this.#decorAt(p)
+    if (!found) return
+    // 이미 놓인 걸 들어 올려 그대로 끈다
+    e.preventDefault()
+    this.decor[found.key].splice(found.i, 1)
+    this.onDecor?.(found.key, this.decor[found.key])
+    this.decorLift = { key: found.key, item: found.rec }
+    this.decorHeld = found.rec.id
+    this.decorGhost = { x: found.x, y: found.y }
+  }
+
+  #decorMove(e) {
+    if (!this.decorMode) return
+    const it = this.decorHeld && DECOR_BY_ID.get(this.decorHeld)
+    if (it) { this.decorGhost = this.#snap(this.#pt(e), it); return }
+    this.decorHover = this.decorErase ? this.#decorAt(this.#pt(e)) : null
+  }
+
+  #decorUp(e) {
+    if (!this.decorMode || e.button !== 0) return
+    const it = this.decorHeld && DECOR_BY_ID.get(this.decorHeld)
+    if (!it || !this.decorGhost) return
+    const r = this.cv.getBoundingClientRect()
+    const inside = e.clientX >= r.left && e.clientX <= r.right
+                && e.clientY >= r.top && e.clientY <= r.bottom
+    if (!inside) return                      // 사무실 밖에서 손을 떼면 아직 든 채로 둔다
+    const { x, y } = this.decorGhost
+    const key = this.#keyAt(x + it.w * T / 2, y + it.h * T / 2)
+    const a = this.#anchor(key)
+    if (!a) return
+    const list = (this.decor[key] ??= [])
+    if (list.length >= MAX_DECOR) return
+    list.push({ id: it.id, x: Math.round(x - a.x), y: Math.round(y - a.y) })
+    this.onDecor?.(key, list)
+    // 팔레트에서 집어온 건 계속 들고 있는다 (의자 여러 개를 연달아 놓을 수 있게).
+    // 사무실에서 들어 올린 건 옮겨 놨으니 손을 비운다.
+    if (this.decorLift) { this.decorLift = null; this.decorHeld = null; this.decorGhost = null }
+  }
+
+  #eraseAt(p) {
+    const f = this.#decorAt(p)
+    if (!f) return
+    this.decor[f.key].splice(f.i, 1)
+    this.onDecor?.(f.key, this.decor[f.key])
+    this.decorHover = null
+  }
+
   // ── 입력 ──────────────────────────────────────────────
 
   #pt(e) {
@@ -1127,6 +1530,11 @@ export class Office {
       p.x >= s.x - m && p.x <= s.x + s.w + m && p.y >= s.y - m && p.y <= s.y + s.h + m) ?? null
   }
   #onMove(e) {
+    if (this.decorMode) {
+      this.hover = null; this.hoverRoom = null
+      this.cv.style.cursor = this.decorHeld ? 'grabbing' : this.decorErase ? 'crosshair' : 'grab'
+      return
+    }
     const p = this.#pt(e)
     const btn = this.buttons.some(b => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h)
     const hit = this.#hit(e)
@@ -1138,6 +1546,23 @@ export class Office {
     this.hoverRoom = box?.room.key ?? null
     this.cv.style.cursor = (btn || hit) ? 'pointer' : 'default'
   }
+}
+
+/**
+ * 예약 표식에 쓸 짧은 글. 6px 글씨라 몇 글자밖에 못 넣는다 —
+ * 한 시간 안이면 남은 분, 오늘 안이면 시각, 그 뒤면 날짜.
+ * 정확한 시각과 남은 시간을 같이 보는 건 기록창 머리글이 맡는다.
+ */
+export function schedLabel(next, now = Date.now()) {
+  if (!Number.isFinite(next)) return '⏰'
+  const left = next - now
+  if (left <= 0) return '곧'
+  if (left < 60 * 60 * 1000) return `${Math.max(1, Math.round(left / 60000))}분`
+  const d = new Date(next)
+  const today = new Date(now)
+  const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate()
+  const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+  return sameDay ? hhmm : `${d.getMonth() + 1}/${d.getDate()}`
 }
 
 /**

@@ -22,6 +22,11 @@ const STEPS = [
     cmd: ['node', ['src/doctor.js']],
   },
   {
+    name: '예약',
+    why: 'cron 해석, 밀린 것 몰아치지 않기, 일하는 중 미루기, 한도에 걸리면 잡아두기, 껐다 켜도 남기',
+    cmd: ['node', ['--test', 'test/cron.test.js', 'test/schedules.test.js']],
+  },
+  {
     name: '서버·프로토콜',
     why: '명부, 이름 변경, 로그 보존·상한, 앱·터미널 대화 연동, 손님 연동, 접근 제어, 폴더 경계, 인자 조립',
     cmd: ['node', ['--test', 'test/protocol.test.js', 'test/args.test.js',
@@ -32,7 +37,7 @@ const STEPS = [
   },
   {
     name: 'UI (헤드리스 크롬 4종 화면)',
-    why: '반응형·좌석·테마·외모·말풍선·점프·이동·여러 명 전송',
+    why: '반응형·좌석·테마·외모·말풍선·점프·던지기·가구 배치·사용량 게이지·한도 띠·정전·예약 표식',
     cmd: ['node', ['--test', '--test-timeout=360000', 'test/ui.test.js']],
     slow: true,
   },
