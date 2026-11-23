@@ -157,8 +157,11 @@ test('REST 엔드포인트가 모두 응답한다', async () => {
   }
 })
 
-test('폴더 탐색은 홈 밖으로 못 나간다', async () => {
-  const d = await S.json('/api/browse?path=' + encodeURIComponent('/etc'))
+// 신뢰 루트는 홈 하나가 아니라 홈 + 로컬 드라이브 전체라서('/etc' 는 윈도우에서
+// 현재 드라이브 밑으로 접혀 신뢰 루트 안에 들어간다), 드라이브 문자가 없는
+// UNC 경로로 바깥을 시도해야 경계를 제대로 건드린다.
+test('폴더 탐색은 신뢰 루트(홈 · 로컬 드라이브) 밖으로 못 나간다', async () => {
+  const d = await S.json('/api/browse?path=' + encodeURIComponent('\\\\no-such-host\\share'))
   assert.ok(d.path.startsWith(process.env.HOME), `홈 밖으로 나갔다: ${d.path}`)
 })
 

@@ -1,11 +1,27 @@
 // 브라우저는 파일시스템을 못 읽으므로 서버가 폴더 목록을 준다.
-// 홈 디렉터리 밖으로는 나가지 않는다.
+// 신뢰하는 루트(홈 + 윈도우 드라이브 전체) 밖으로는 나가지 않는다.
 import { readdirSync, existsSync, statSync, realpathSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, platform } from 'node:os'
 import { resolve, join, dirname, sep } from 'node:path'
 
 // 홈 자체가 링크인 환경이 있다. 여기서 안 풀면 아래 접두사 검사가 통째로 어긋난다.
 const HOME = real(homedir()) || homedir()
+
+// 작업 폴더를 D:, G:(구글 드라이브 같은 클라우드 동기화 드라이브)에 두는 사람이 많아서
+// 홈 하나만으로는 너무 좁았다. 윈도우에서는 로컬에 실제로 붙어 있는 드라이브 전체를
+// 신뢰 루트에 더한다 — 심볼릭 링크로 그 밖을 가리키는 건 여전히 막는다.
+function driveRoots() {
+  if (platform() !== 'win32') return []
+  const roots = []
+  for (let c = 'A'.charCodeAt(0); c <= 'Z'.charCodeAt(0); c++) {
+    const root = `${String.fromCharCode(c)}:\\`
+    try {
+      if (statSync(root).isDirectory()) roots.push(real(root) || root)
+    } catch {}
+  }
+  return roots
+}
+const TRUSTED_ROOTS = [HOME, ...driveRoots()]
 
 // resolve() 는 문자열만 정규화하고 링크를 안 따라가는데 readdirSync/statSync 는 따라간다.
 // 그 틈 때문에 홈 안에 `ln -s /etc ~/x` 하나만 있으면 홈 밖이 그대로 열렸다.
@@ -24,7 +40,7 @@ function real(p) {
 }
 
 function inHome(abs) {
-  return abs === HOME || abs.startsWith(HOME + sep)
+  return TRUSTED_ROOTS.some(root => abs === root || abs.startsWith(root.endsWith(sep) ? root : root + sep))
 }
 
 function confine(p) {
@@ -68,7 +84,10 @@ export function listDirs(requested, { showHidden = false } = {}) {
   } catch {
     entries = []
   }
-  const parent = path === HOME ? null : dirname(path)
+  // 드라이브 루트(D:\ 등)도 홈처럼 더는 위가 없는 꼭대기다 — dirname() 은 자기 자신을
+  // 돌려주므로 따로 걸러야 '상위 폴더' 가 제자리를 가리키지 않는다.
+  const up = dirname(path)
+  const parent = (path === HOME || up === path) ? null : up
   return { path, parent, home: HOME, entries }
 }
 
